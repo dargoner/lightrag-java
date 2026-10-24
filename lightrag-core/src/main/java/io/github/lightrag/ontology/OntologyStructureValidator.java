@@ -1,5 +1,11 @@
 package io.github.lightrag.ontology;
 
+import io.github.lightrag.temporal.TemporalDiagnostics;
+import io.github.lightrag.temporal.TemporalProfileKind;
+import io.github.lightrag.temporal.TemporalValidationException;
+import io.github.lightrag.temporal.TimePrecision;
+import io.github.lightrag.temporal.ValiditySource;
+
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -133,8 +139,10 @@ public final class OntologyStructureValidator {
             validateProperties(
                 "relation", id, relation.properties(), RESERVED_RELATION_PROPERTIES, errors, warnings);
             validatePatterns(id, relation, errors);
+            validateContract(id, relation.contract(), entityIds, errors);
         }
 
+        validateInheritance(ontology, entityIds, errors);
         validateSourceSignatures(ontology, errors);
         collectPatternDiagnostics(ontology, entityIds, options, warnings, errors);
 
@@ -191,6 +199,203 @@ public final class OntologyStructureValidator {
                     "Relation '" + relationId + "' contains duplicate pattern: "
                         + pattern.sourceLabel() + " -> " + pattern.targetLabel()
                 );
+            }
+        }
+    }
+
+    private static void validateInheritance(
+        Ontology ontology,
+        Set<String> entityIds,
+        List<String> errors
+    ) {
+        Map<String, List<String>> parentsByType = new LinkedHashMap<>();
+        for (OntologyEntityType entity : ontology.entityTypes()) {
+            String id = entity.identityId();
+            Set<String> seenParents = new HashSet<>();
+            List<String> declaredParents = new ArrayList<>();
+            for (String parent : entity.parentTypes()) {
+                String parentId = Identity.identityId(parent);
+                if (parentId.equals(id)) {
+                    errors.add("Entity type '" + id + "' cannot declare itself as a parent type");
+                    continue;
+                }
+                if (!seenParents.add(parentId)) {
+                    errors.add("Entity type '" + id + "' declares duplicate parent type: " + parentId);
+                    continue;
+                }
+                if (!entityIds.contains(parentId)) {
+                    errors.add("Entity type '" + id + "' declares unknown parent type: " + parentId);
+                    continue;
+                }
+                declaredParents.add(parentId);
+            }
+            parentsByType.put(id, declaredParents);
+        }
+
+        Set<String> visiting = new LinkedHashSet<>();
+        Set<String> visited = new HashSet<>();
+        for (String id : parentsByType.keySet()) {
+            detectInheritanceCycle(id, parentsByType, visiting, visited, errors);
+        }
+    }
+
+    private static void detectInheritanceCycle(
+        String id,
+        Map<String, List<String>> parentsByType,
+        Set<String> visiting,
+        Set<String> visited,
+        List<String> errors
+    ) {
+        if (visited.contains(id)) {
+            return;
+        }
+        if (!visiting.add(id)) {
+            errors.add("Inheritance cycle detected at entity type: " + id);
+            return;
+        }
+        for (String parent : parentsByType.getOrDefault(id, List.of())) {
+            detectInheritanceCycle(parent, parentsByType, visiting, visited, errors);
+        }
+        visiting.remove(id);
+        visited.add(id);
+    }
+
+    private static void validateContract(
+        String relationId,
+        OntologyRelationContract contract,
+        Set<String> entityIds,
+        List<String> errors
+    ) {
+        if (contract == null) {
+            return;
+        }
+
+        Set<String> roles = new LinkedHashSet<>();
+        int subjects = 0;
+        int objects = 0;
+        for (OntologyRoleConstraint role : contract.roles()) {
+            String name = role.role();
+            if (!roles.add(name)) {
+                errors.add("Relation '" + relationId + "' contains duplicate role: " + name);
+            }
+            if (name.equals("SUBJECT")) {
+                subjects++;
+            } else if (name.equals("OBJECT")) {
+                objects++;
+            }
+            if (role.minCount() < 0) {
+                errors.add("Relation '" + relationId + "' role '" + name + "' has negative minCount");
+            }
+            if (role.maxCount() < -1) {
+                errors.add("Relation '" + relationId + "' role '" + name + "' has invalid maxCount: "
+                    + role.maxCount());
+            } else if (role.maxCount() != -1 && role.maxCount() < role.minCount()) {
+                errors.add("Relation '" + relationId + "' role '" + name + "' has maxCount "
+                    + role.maxCount() + " below minCount " + role.minCount());
+            }
+            if ((name.equals("SUBJECT") || name.equals("OBJECT")) && role.maxCount() != 1) {
+                errors.add("Relation '" + relationId + "' role '" + name
+                    + "' must declare maxCount=1 in the first release");
+            }
+            for (String entityType : role.entityTypes()) {
+                warnUnknownContractType(relationId, "role '" + name + "'", entityType, entityIds, errors);
+            }
+        }
+        if (subjects != 1) {
+            errors.add("Relation '" + relationId + "' must declare exactly one SUBJECT role (found "
+                + subjects + ")");
+        }
+        if (objects != 1) {
+            errors.add("Relation '" + relationId + "' must declare exactly one OBJECT role (found "
+                + objects + ")");
+        }
+
+        for (String domainType : contract.domainTypes()) {
+            warnUnknownContractType(relationId, "domain", domainType, entityIds, errors);
+        }
+        for (String rangeType : contract.rangeTypes()) {
+            warnUnknownContractType(relationId, "range", rangeType, entityIds, errors);
+        }
+
+        OntologyCardinality cardinality = contract.cardinality();
+        if (cardinality != null) {
+            if (cardinality.keyRoles().isEmpty()) {
+                errors.add("Relation '" + relationId + "' cardinality requires at least one key role");
+            }
+            if (cardinality.maxCount() < 1) {
+                errors.add("Relation '" + relationId + "' cardinality maxCount must be at least 1");
+            }
+            for (String keyRole : cardinality.keyRoles()) {
+                if (!roles.contains(keyRole)) {
+                    errors.add("Relation '" + relationId + "' cardinality key role '" + keyRole
+                        + "' is not a declared role");
+                }
+            }
+            if (cardinality.perTimePoint()
+                && contract.temporalProfile() != null
+                && contract.temporalProfile().kind() == TemporalProfileKind.TIMELESS) {
+                errors.add("Relation '" + relationId
+                    + "' cannot declare PER-TIME-POINT cardinality with a TIMELESS profile");
+            }
+        }
+
+        validateTemporalProfile(relationId, contract, errors);
+    }
+
+    private static void warnUnknownContractType(
+        String relationId,
+        String section,
+        String entityType,
+        Set<String> entityIds,
+        List<String> errors
+    ) {
+        if (!entityIds.contains(Identity.identityId(entityType))) {
+            errors.add("Relation '" + relationId + "' " + section
+                + " references undeclared entity type: " + entityType);
+        }
+    }
+
+    private static void validateTemporalProfile(
+        String relationId,
+        OntologyRelationContract contract,
+        List<String> errors
+    ) {
+        var profile = contract.temporalProfile();
+        if (profile == null) {
+            return;
+        }
+        if (!profile.validitySource().isSupportedInFirstRelease()) {
+            throw new TemporalValidationException(
+                TemporalDiagnostics.UNSUPPORTED_VALIDITY_SOURCE,
+                "relation '" + relationId + "' uses unsupported validity source "
+                    + profile.validitySource()
+            );
+        }
+        if (profile.kind() == TemporalProfileKind.TIMELESS) {
+            if (profile.validitySource() != ValiditySource.ASSERTION_ONLY) {
+                errors.add("Relation '" + relationId
+                    + "' TIMELESS profile must use ASSERTION_ONLY validity");
+            }
+            if (profile.defaultPrecision() != TimePrecision.UNKNOWN) {
+                errors.add("Relation '" + relationId
+                    + "' TIMELESS profile must use UNKNOWN precision");
+            }
+            if (profile.openEndedAllowed()) {
+                errors.add("Relation '" + relationId
+                    + "' TIMELESS profile cannot allow open-ended validity");
+            }
+            if (profile.unknownAllowed()) {
+                errors.add("Relation '" + relationId
+                    + "' TIMELESS profile cannot allow unknown time");
+            }
+        } else if (profile.kind() == TemporalProfileKind.EVENT_BUCKET) {
+            if (profile.defaultPrecision() == TimePrecision.UNKNOWN) {
+                errors.add("Relation '" + relationId
+                    + "' EVENT_BUCKET profile requires a default precision");
+            }
+            if (profile.openEndedAllowed()) {
+                errors.add("Relation '" + relationId
+                    + "' EVENT_BUCKET profile cannot allow open-ended validity");
             }
         }
     }

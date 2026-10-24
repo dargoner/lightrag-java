@@ -1,5 +1,7 @@
 package io.github.lightrag.ontology;
 
+import io.github.lightrag.temporal.TemporalProfile;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -80,7 +82,9 @@ public record Ontology(
             longerLabel(a.label(), b.label()),
             longerDescription(a.description(), b.description()),
             mergeProperties(a.properties(), b.properties()),
-            a.sourceBinding() != null ? a.sourceBinding() : b.sourceBinding()
+            a.sourceBinding() != null ? a.sourceBinding() : b.sourceBinding(),
+            mergeTypeLabels(a.parentTypes(), b.parentTypes()),
+            a.abstractType() || b.abstractType()
         );
     }
 
@@ -90,8 +94,106 @@ public record Ontology(
             longerDescription(a.description(), b.description()),
             mergePatterns(a.patterns(), b.patterns()),
             mergeProperties(a.properties(), b.properties()),
-            a.sourceBinding() != null ? a.sourceBinding() : b.sourceBinding()
+            a.sourceBinding() != null ? a.sourceBinding() : b.sourceBinding(),
+            mergeContracts(a, b)
         );
+    }
+
+    private OntologyRelationContract mergeContracts(OntologyRelationType a, OntologyRelationType b) {
+        OntologyRelationContract left = a.contract();
+        OntologyRelationContract right = b.contract();
+        if (left == null) {
+            return right;
+        }
+        if (right == null) {
+            return left;
+        }
+        OntologyRelationContract canonicalLeft = left.toCanonical();
+        OntologyRelationContract canonicalRight = right.toCanonical();
+        if (canonicalLeft.equals(canonicalRight)) {
+            return left;
+        }
+        if (canonicalLeft.directionality() != canonicalRight.directionality()) {
+            throw contradiction(a, "directionality", canonicalLeft.directionality(), canonicalRight.directionality());
+        }
+        if (!canonicalLeft.roles().equals(canonicalRight.roles())) {
+            throw new OntologyContradictionException(
+                "Relation '" + a.identityId() + "' has conflicting role contracts"
+            );
+        }
+        OntologyCardinality cardinality = mergeContractField(
+            a, "cardinality", canonicalLeft.cardinality(), canonicalRight.cardinality());
+        TemporalProfile temporalProfile = mergeContractField(
+            a, "temporal profile", canonicalLeft.temporalProfile(), canonicalRight.temporalProfile());
+        return new OntologyRelationContract(
+            canonicalLeft.directionality(),
+            left.roles().stream()
+                .sorted(java.util.Comparator.comparing(OntologyRoleConstraint::role))
+                .toList(),
+            mergeTypeLabels(left.domainTypes(), right.domainTypes()),
+            mergeTypeLabels(left.rangeTypes(), right.rangeTypes()),
+            cardinality,
+            temporalProfile,
+            mergeConflictPolicies(a, canonicalLeft.conflictPolicy(), canonicalRight.conflictPolicy())
+        );
+    }
+
+    private static <T> T mergeContractField(
+        OntologyRelationType relation,
+        String field,
+        T left,
+        T right
+    ) {
+        if (left == null) {
+            return right;
+        }
+        if (right == null) {
+            return left;
+        }
+        if (!left.equals(right)) {
+            throw contradiction(relation, field, left, right);
+        }
+        return left;
+    }
+
+    private OntologyConflictPolicy mergeConflictPolicies(
+        OntologyRelationType relation,
+        OntologyConflictPolicy left,
+        OntologyConflictPolicy right
+    ) {
+        if (left == right) {
+            return left;
+        }
+        if (left == OntologyConflictPolicy.NONE) {
+            return right;
+        }
+        if (right == OntologyConflictPolicy.NONE) {
+            return left;
+        }
+        throw contradiction(relation, "conflict policy", left, right);
+    }
+
+    private static OntologyContradictionException contradiction(
+        OntologyRelationType relation,
+        String field,
+        Object left,
+        Object right
+    ) {
+        return new OntologyContradictionException(
+            "Relation '" + relation.identityId() + "' has conflicting " + field
+                + ": " + left + " and " + right
+        );
+    }
+
+    private static List<String> mergeTypeLabels(List<String> a, List<String> b) {
+        Map<String, String> merged = new java.util.TreeMap<>();
+        for (String label : a) {
+            merged.putIfAbsent(Identity.identityId(label), label);
+        }
+        for (String label : b) {
+            merged.putIfAbsent(Identity.identityId(label), label);
+        }
+        return List.copyOf(merged.values());
     }
 
     private List<OntologyProperty> mergeProperties(List<OntologyProperty> a, List<OntologyProperty> b) {
@@ -139,6 +241,24 @@ public record Ontology(
         if (a == null || a.isEmpty()) return b;
         if (b == null || b.isEmpty()) return a;
         return a.length() >= b.length() ? a : b;
+    }
+
+    /**
+     * Returns true when the ontology carries schemaVersion 2 fields: entity
+     * inheritance/abstraction or a relation contract.
+     */
+    public boolean hasContractExtensions() {
+        for (OntologyEntityType entity : entityTypes) {
+            if (!entity.parentTypes().isEmpty() || entity.abstractType()) {
+                return true;
+            }
+        }
+        for (OntologyRelationType relation : relationTypes) {
+            if (relation.contract() != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

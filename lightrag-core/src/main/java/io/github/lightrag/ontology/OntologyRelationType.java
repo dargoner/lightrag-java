@@ -1,5 +1,7 @@
 package io.github.lightrag.ontology;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.util.List;
 import java.util.Objects;
 
@@ -11,7 +13,8 @@ public record OntologyRelationType(
     String description,
     List<OntologyPattern> patterns,
     List<OntologyProperty> properties,
-    SourceBinding sourceBinding
+    SourceBinding sourceBinding,
+    @JsonInclude(JsonInclude.Include.NON_NULL) OntologyRelationContract contract
 ) implements HasIdentity {
     public OntologyRelationType {
         Objects.requireNonNull(label, "label");
@@ -22,6 +25,16 @@ public record OntologyRelationType(
         description = description == null ? null : description.strip();
         patterns = patterns == null ? List.of() : List.copyOf(patterns);
         properties = properties == null ? List.of() : List.copyOf(properties);
+    }
+
+    public OntologyRelationType(
+        String label,
+        String description,
+        List<OntologyPattern> patterns,
+        List<OntologyProperty> properties,
+        SourceBinding sourceBinding
+    ) {
+        this(label, description, patterns, properties, sourceBinding, null);
     }
 
     @Override
@@ -36,7 +49,8 @@ public record OntologyRelationType(
             description,
             patterns.stream().map(OntologyPattern::toCanonical).toList(),
             properties.stream().map(OntologyProperty::toCanonical).toList(),
-            sourceBinding
+            sourceBinding,
+            contract == null ? null : contract.toCanonical()
         );
     }
 }

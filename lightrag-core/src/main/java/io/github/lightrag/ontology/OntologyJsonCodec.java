@@ -21,6 +21,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import io.github.lightrag.api.GraphExtractionOptions;
+import io.github.lightrag.temporal.TemporalProfile;
+import io.github.lightrag.temporal.TemporalValidationException;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -63,6 +65,9 @@ public final class OntologyJsonCodec {
     /** Current document schema version. */
     public static final int SCHEMA_VERSION = 1;
 
+    /** Schema version used when the ontology declares contract extensions. */
+    public static final int SCHEMA_VERSION_CONSTRAINTS = 2;
+
     /** Document kind discriminator. */
     public static final String KIND = "ontology";
 
@@ -102,6 +107,7 @@ public final class OntologyJsonCodec {
         SimpleModule module = new SimpleModule();
         module.addSerializer(OntologyPropertyType.class, new OntologyPropertyTypeSerializer());
         module.addDeserializer(OntologyPropertyType.class, new OntologyPropertyTypeDeserializer());
+        module.addSerializer(TemporalProfile.class, new TemporalProfileSerializer());
         mapper.registerModule(module);
         mapper.setSerializationInclusion(JsonInclude.Include.ALWAYS);
         mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
@@ -145,7 +151,7 @@ public final class OntologyJsonCodec {
     public static String write(Ontology ontology) {
         Objects.requireNonNull(ontology, "ontology");
         ObjectNode root = MAPPER.createObjectNode();
-        root.put("schemaVersion", SCHEMA_VERSION);
+        root.put("schemaVersion", schemaVersion(ontology));
         root.put("kind", KIND);
         root.set("entityTypes", MAPPER.valueToTree(ontology.entityTypes()));
         root.set("relationTypes", MAPPER.valueToTree(ontology.relationTypes()));
@@ -190,9 +196,10 @@ public final class OntologyJsonCodec {
         }
 
         int schemaVersion = root.path("schemaVersion").asInt(-1);
-        if (schemaVersion != SCHEMA_VERSION) {
+        if (schemaVersion != SCHEMA_VERSION && schemaVersion != SCHEMA_VERSION_CONSTRAINTS) {
             throw new IllegalArgumentException(
-                "Unsupported ontology schema version: " + schemaVersion + " (supported: " + SCHEMA_VERSION + ")"
+                "Unsupported ontology schema version: " + schemaVersion
+                    + " (supported: " + SCHEMA_VERSION + ", " + SCHEMA_VERSION_CONSTRAINTS + ")"
             );
         }
         String kind = root.path("kind").asText(null);
@@ -230,7 +237,7 @@ public final class OntologyJsonCodec {
         Ontology canonical = ontology.toCanonical();
 
         ObjectNode content = CANONICAL_MAPPER.createObjectNode();
-        content.put("schemaVersion", SCHEMA_VERSION);
+        content.put("schemaVersion", schemaVersion(canonical));
         content.put("kind", KIND);
         content.set("entityTypes", CANONICAL_MAPPER.valueToTree(canonical.entityTypes()));
         content.set("relationTypes", CANONICAL_MAPPER.valueToTree(canonical.relationTypes()));
@@ -266,6 +273,10 @@ public final class OntologyJsonCodec {
         return sha256Hex(canonicalJson(ontology));
     }
 
+    private static int schemaVersion(Ontology ontology) {
+        return ontology.hasContractExtensions() ? SCHEMA_VERSION_CONSTRAINTS : SCHEMA_VERSION;
+    }
+
     /**
      * Computes the SHA-256 hash of the complete ontology document, including the
      * {@code version} field and every metadata entry.
@@ -281,7 +292,7 @@ public final class OntologyJsonCodec {
         Objects.requireNonNull(ontology, "ontology");
         Ontology canonical = ontology.toCanonical();
         ObjectNode content = CANONICAL_MAPPER.createObjectNode();
-        content.put("schemaVersion", SCHEMA_VERSION);
+        content.put("schemaVersion", schemaVersion(canonical));
         content.put("kind", KIND);
         content.set("entityTypes", CANONICAL_MAPPER.valueToTree(canonical.entityTypes()));
         content.set("relationTypes", CANONICAL_MAPPER.valueToTree(canonical.relationTypes()));
@@ -463,8 +474,23 @@ public final class OntologyJsonCodec {
         try {
             return mapper.treeToValue(node, typeReference);
         } catch (JsonProcessingException exception) {
+            TemporalValidationException temporal = findTemporalCause(exception);
+            if (temporal != null) {
+                throw temporal;
+            }
             throw new IllegalArgumentException("Failed to deserialize ontology field", exception);
         }
+    }
+
+    private static TemporalValidationException findTemporalCause(Throwable throwable) {
+        Throwable cause = throwable.getCause();
+        while (cause != null) {
+            if (cause instanceof TemporalValidationException temporal) {
+                return temporal;
+            }
+            cause = cause.getCause();
+        }
+        return null;
     }
 
     /**
@@ -560,6 +586,32 @@ public final class OntologyJsonCodec {
         @Override
         public OntologyPropertyType deserialize(JsonParser parser, DeserializationContext context) throws IOException {
             return OntologyPropertyType.normalize(parser.getValueAsString());
+        }
+    }
+
+    private static final class TemporalProfileSerializer extends JsonSerializer<TemporalProfile> {
+        @Override
+        public void serialize(
+            TemporalProfile value,
+            JsonGenerator generator,
+            SerializerProvider serializers
+        ) throws IOException {
+            generator.writeStartObject();
+            generator.writeStringField("kind", value.kind().name());
+            generator.writeStringField("validity", value.validity().name());
+            generator.writeStringField("defaultPrecision", value.defaultPrecision().name());
+            generator.writeBooleanField("openEndedAllowed", value.openEndedAllowed());
+            generator.writeBooleanField("unknownAllowed", value.unknownAllowed());
+            generator.writeStringField("validitySource", value.validitySource().name());
+            generator.writeArrayFieldStart("documentTypes");
+            for (String documentType : value.documentTypes().stream()
+                .map(Enum::name)
+                .sorted()
+                .toList()) {
+                generator.writeString(documentType);
+            }
+            generator.writeEndArray();
+            generator.writeEndObject();
         }
     }
 }
