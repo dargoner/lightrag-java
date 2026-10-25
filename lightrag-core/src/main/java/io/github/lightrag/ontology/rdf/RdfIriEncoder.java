@@ -25,8 +25,16 @@ import java.util.Objects;
  * attribute/entity/{owner}/{property}
  * attribute/relation/{owner}/{property}
  * relationPattern/{relation}/{source}/{target}
+ * role/{relation}/{role}
+ * cardinality/{relation}
+ * temporalProfile/{relation}
  * shapes/class/{owner}/shape
  * shapes/class/{owner}/property/{property}
+ * shapes/class/{owner}/relation/{relation}
+ * shapes/document/shape
+ * shapes/document/property/{name}
+ * shapes/document/event/shape
+ * shapes/document/event/property/{name}
  * </pre>
  */
 public final class RdfIriEncoder {
@@ -110,6 +118,62 @@ public final class RdfIriEncoder {
             vocabularyBase + "relationPattern/" + segment(relationLabel)
                 + "/" + segment(sourceLabel) + "/" + segment(targetLabel)
         );
+    }
+
+    /** Stable node IRI for a relation role constraint. */
+    public String relationRoleNode(String relationLabel, String role) {
+        return checkLength(
+            vocabularyBase + "role/" + segment(relationLabel) + "/" + percentEncode(role)
+        );
+    }
+
+    /** Stable node IRI for a relation logical-fact cardinality. */
+    public String relationCardinalityNode(String relationLabel) {
+        return checkLength(vocabularyBase + "cardinality/" + segment(relationLabel));
+    }
+
+    /** Stable node IRI for a relation temporal profile. */
+    public String relationTemporalProfileNode(String relationLabel) {
+        return checkLength(vocabularyBase + "temporalProfile/" + segment(relationLabel));
+    }
+
+    /** SHACL property shape for one outgoing relation of a class. */
+    public String shaclRelationNode(String ownerLabel, String relationLabel) {
+        return checkLength(
+            shapesBase + "class/" + segment(ownerLabel) + "/relation/" + segment(relationLabel)
+        );
+    }
+
+    /** SHACL node shape for one allowed target class of a relation. */
+    public String shaclRelationTargetNode(
+        String ownerLabel,
+        String relationLabel,
+        String targetLabel
+    ) {
+        return checkLength(
+            shapesBase + "class/" + segment(ownerLabel) + "/relation/" + segment(relationLabel)
+                + "/target/" + segment(targetLabel)
+        );
+    }
+
+    /** The document-validity node shape. */
+    public String shaclDocumentShape() {
+        return checkLength(shapesBase + "document/shape");
+    }
+
+    /** A property shape of the document-validity node shape. */
+    public String shaclDocumentPropertyNode(String name) {
+        return checkLength(shapesBase + "document/property/" + percentEncode(name));
+    }
+
+    /** The lifecycle-event node shape. */
+    public String shaclDocumentEventShape() {
+        return checkLength(shapesBase + "document/event/shape");
+    }
+
+    /** A property shape of the lifecycle-event node shape. */
+    public String shaclDocumentEventPropertyNode(String name) {
+        return checkLength(shapesBase + "document/event/property/" + percentEncode(name));
     }
 
     /** Stable node IRI describing the source binding of {@code subjectIri}. */

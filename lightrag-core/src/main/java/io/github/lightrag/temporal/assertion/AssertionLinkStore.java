@@ -38,6 +38,25 @@ public interface AssertionLinkStore {
 
     List<SupersedeLink> linksOutOf(String workspaceId, String nextAssertionId);
 
+    /** Returns every supersede link in the workspace for snapshot capture. */
+    default List<SupersedeLink> links(String workspaceId) {
+        throw new TemporalValidationException(
+            TemporalDiagnostics.TEMPORAL_UNSUPPORTED,
+            "listing supersede links is not supported by " + getClass().getSimpleName()
+        );
+    }
+
+    /**
+     * Atomically replaces the workspace supersede links. Implementations must not validate that
+     * endpoints exist twice: assertions are restored immediately before this call.
+     */
+    default void replaceLinks(String workspaceId, List<SupersedeLink> links) {
+        throw new TemporalValidationException(
+            TemporalDiagnostics.TEMPORAL_UNSUPPORTED,
+            "replacing supersede links is not supported by " + getClass().getSimpleName()
+        );
+    }
+
     private static String requireText(String value, String name) {
         Objects.requireNonNull(value, name);
         String stripped = value.strip();

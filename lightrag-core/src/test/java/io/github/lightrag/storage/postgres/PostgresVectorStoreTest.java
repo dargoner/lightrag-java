@@ -241,7 +241,7 @@ class PostgresVectorStoreTest {
             )) {
                 statement.setString(1, config.schema());
                 statement.setString(2, config.tableName("vectors"));
-                statement.setString(3, config.tableName("vectors") + "_embedding_hnsw_idx");
+                statement.setString(3, config.indexName("vectors", "embedding_hnsw"));
                 try (var resultSet = statement.executeQuery()) {
                     assertThat(resultSet.next()).isTrue();
                     var indexDefinition = resultSet.getString("indexdef");

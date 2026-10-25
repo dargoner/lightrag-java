@@ -378,7 +378,8 @@ final class QueryKeywordExtractor {
             request.metadataConditions(),
             request.disableUserPromptPrefix(),
             request.relatedChunkNumber(),
-            request.chunkPickMethod()
+            request.chunkPickMethod(),
+            request.temporal()
         );
     }
 

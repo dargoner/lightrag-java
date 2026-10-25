@@ -12,6 +12,19 @@ import io.github.lightrag.storage.memory.InMemoryTaskStageStore;
 import io.github.lightrag.storage.memory.InMemoryTaskDocumentStore;
 import io.github.lightrag.storage.memory.InMemoryTaskStore;
 import io.github.lightrag.storage.memory.InMemoryVectorStore;
+import io.github.lightrag.storage.memory.InMemoryVersionedVectorStore;
+import io.github.lightrag.temporal.DocumentValidityStore;
+import io.github.lightrag.temporal.RelationAssertionStore;
+import io.github.lightrag.temporal.RelationProjectionOutbox;
+import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.StoreBackedTemporalStateStore;
+import io.github.lightrag.temporal.TemporalGraphView;
+import io.github.lightrag.temporal.TemporalStateStore;
+import io.github.lightrag.temporal.assertion.InMemoryRelationAssertionStore;
+import io.github.lightrag.temporal.document.InMemoryDocumentValidityStore;
+import io.github.lightrag.temporal.projection.DefaultTemporalGraphView;
+import io.github.lightrag.temporal.projection.InMemoryRelationProjectionOutbox;
+import io.github.lightrag.temporal.projection.InMemoryRelationProjectionStore;
 
 import java.nio.file.Path;
 import java.util.Comparator;
@@ -31,6 +44,7 @@ public final class InMemoryStorageProvider implements AtomicStorageProvider {
     private final InMemoryChunkStore chunkStore;
     private final InMemoryGraphStore graphStore;
     private final InMemoryVectorStore vectorStore;
+    private final InMemoryVersionedVectorStore versionedVectorStore;
     private final InMemoryDocumentStatusStore documentStatusStore;
     private final InMemoryTaskStore taskStore;
     private final InMemoryTaskStageStore taskStageStore;
@@ -41,6 +55,11 @@ public final class InMemoryStorageProvider implements AtomicStorageProvider {
     private final DocumentGraphJournalStore documentGraphJournalStore;
     private final java.util.Set<String> trackedDocumentGraphIds;
     private final SnapshotStore snapshotStore;
+    private final InMemoryRelationAssertionStore relationAssertionStore;
+    private final InMemoryDocumentValidityStore documentValidityStore;
+    private final InMemoryRelationProjectionStore relationProjectionStore;
+    private final InMemoryRelationProjectionOutbox relationProjectionOutbox;
+    private final TemporalStateStore temporalStateStore;
 
     public InMemoryStorageProvider() {
         this(new InMemorySnapshotStore());
@@ -52,6 +71,7 @@ public final class InMemoryStorageProvider implements AtomicStorageProvider {
         this.chunkStore = new InMemoryChunkStore(lock);
         this.graphStore = new InMemoryGraphStore(lock);
         this.vectorStore = new InMemoryVectorStore(lock);
+        this.versionedVectorStore = new InMemoryVersionedVectorStore(vectorStore);
         this.documentStatusStore = new InMemoryDocumentStatusStore(lock);
         this.taskStore = new InMemoryTaskStore(lock);
         this.taskStageStore = new InMemoryTaskStageStore(lock);
@@ -71,6 +91,17 @@ public final class InMemoryStorageProvider implements AtomicStorageProvider {
             trackedDocumentGraphIds
         );
         this.snapshotStore = Objects.requireNonNull(snapshotStore, "snapshotStore");
+        this.relationAssertionStore = new InMemoryRelationAssertionStore();
+        this.documentValidityStore = new InMemoryDocumentValidityStore();
+        this.relationProjectionStore = new InMemoryRelationProjectionStore();
+        this.relationProjectionOutbox = new InMemoryRelationProjectionOutbox();
+        this.temporalStateStore = new StoreBackedTemporalStateStore(
+            relationAssertionStore,
+            relationAssertionStore,
+            documentValidityStore,
+            relationProjectionStore,
+            relationProjectionOutbox
+        );
     }
 
     public static InMemoryStorageProvider create() {
@@ -99,6 +130,11 @@ public final class InMemoryStorageProvider implements AtomicStorageProvider {
     @Override
     public VectorStore vectorStore() {
         return vectorStore;
+    }
+
+    @Override
+    public VersionedVectorStore versionedVectorStore() {
+        return versionedVectorStore;
     }
 
     @Override
@@ -147,11 +183,50 @@ public final class InMemoryStorageProvider implements AtomicStorageProvider {
     }
 
     @Override
+    public TemporalGraphView temporalGraphView(String workspaceId) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        return new DefaultTemporalGraphView(
+            relationProjectionStore,
+            relationAssertionStore,
+            documentValidityStore,
+            java.time.Instant::now,
+            null,
+            relationProjectionOutbox
+        );
+    }
+
+    @Override
+    public RelationAssertionStore relationAssertionStore() {
+        return relationAssertionStore;
+    }
+
+    @Override
+    public DocumentValidityStore documentValidityStore() {
+        return documentValidityStore;
+    }
+
+    @Override
+    public RelationProjectionStore relationProjectionStore() {
+        return relationProjectionStore;
+    }
+
+    @Override
+    public RelationProjectionOutbox relationProjectionOutbox() {
+        return relationProjectionOutbox;
+    }
+
+    @Override
+    public TemporalStateStore temporalStateStore() {
+        return temporalStateStore;
+    }
+
+    @Override
     public <T> T writeAtomically(AtomicOperation<T> operation) {
         var writeLock = lock.writeLock();
         writeLock.lock();
         var snapshot = snapshot();
         var markerSnapshot = embeddingSpaceStore.snapshot();
+        var versionSnapshot = versionedVectorStore.snapshotVersions();
         try {
             return Objects.requireNonNull(operation, "operation").execute(new AtomicView(
                 documentStore,
@@ -165,6 +240,7 @@ public final class InMemoryStorageProvider implements AtomicStorageProvider {
             ));
         } catch (RuntimeException failure) {
             embeddingSpaceStore.restore(markerSnapshot);
+            versionedVectorStore.restoreVersions(versionSnapshot);
             restore(snapshot, failure);
             throw failure;
         } finally {

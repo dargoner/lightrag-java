@@ -1,6 +1,7 @@
 package io.github.lightrag.api;
 
 import io.github.lightrag.model.ChatModel;
+import io.github.lightrag.temporal.TemporalQuerySpec;
 
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
@@ -43,7 +44,8 @@ public record QueryRequest(
     List<MetadataCondition> metadataConditions,
     boolean disableUserPromptPrefix,
     int relatedChunkNumber,
-    KgChunkPickMethod chunkPickMethod
+    KgChunkPickMethod chunkPickMethod,
+    TemporalQuerySpec temporal
 ) {
     public static final QueryMode DEFAULT_MODE = QueryMode.MIX;
     public static final int DEFAULT_TOP_K = 40;
@@ -69,6 +71,7 @@ public record QueryRequest(
         metadataFilters = normalizeMetadataFilters(metadataFilters);
         metadataConditions = normalizeMetadataConditions(metadataConditions);
         chunkPickMethod = Objects.requireNonNull(chunkPickMethod, "chunkPickMethod");
+        temporal = temporal == null ? TemporalQuerySpec.none() : temporal;
         if (relatedChunkNumber < 0) {
             throw new IllegalArgumentException("relatedChunkNumber must not be negative");
         }
@@ -277,6 +280,69 @@ public record QueryRequest(
         );
     }
 
+    /**
+     * Canonical arity before the temporal spec was added. Kept for positional callers; delegates
+     * with a non-temporal spec.
+     */
+    public QueryRequest(
+        String query,
+        QueryMode mode,
+        int topK,
+        int chunkTopK,
+        int maxEntityTokens,
+        int maxRelationTokens,
+        int maxTotalTokens,
+        int maxHop,
+        int pathTopK,
+        boolean multiHopEnabled,
+        String responseType,
+        boolean enableRerank,
+        boolean onlyNeedContext,
+        boolean onlyNeedPrompt,
+        boolean includeReferences,
+        boolean stream,
+        ChatModel modelFunc,
+        String userPrompt,
+        List<String> hlKeywords,
+        List<String> llKeywords,
+        List<ChatModel.ChatRequest.ConversationMessage> conversationHistory,
+        Map<String, List<String>> metadataFilters,
+        List<MetadataCondition> metadataConditions,
+        boolean disableUserPromptPrefix,
+        int relatedChunkNumber,
+        KgChunkPickMethod chunkPickMethod
+    ) {
+        this(
+            query,
+            mode,
+            topK,
+            chunkTopK,
+            maxEntityTokens,
+            maxRelationTokens,
+            maxTotalTokens,
+            maxHop,
+            pathTopK,
+            multiHopEnabled,
+            responseType,
+            enableRerank,
+            onlyNeedContext,
+            onlyNeedPrompt,
+            includeReferences,
+            stream,
+            modelFunc,
+            userPrompt,
+            hlKeywords,
+            llKeywords,
+            conversationHistory,
+            metadataFilters,
+            metadataConditions,
+            disableUserPromptPrefix,
+            relatedChunkNumber,
+            chunkPickMethod,
+            TemporalQuerySpec.none()
+        );
+    }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -308,6 +374,7 @@ public record QueryRequest(
         private boolean disableUserPromptPrefix;
         private int relatedChunkNumber = DEFAULT_RELATED_CHUNK_NUMBER;
         private KgChunkPickMethod chunkPickMethod = DEFAULT_KG_CHUNK_PICK_METHOD;
+        private TemporalQuerySpec temporal = TemporalQuerySpec.none();
 
         public Builder query(String query) {
             this.query = query;
@@ -442,6 +509,12 @@ public record QueryRequest(
             return this;
         }
 
+        /** Bitemporal filter applied to every graph read. {@code null} means no temporal filter. */
+        public Builder temporal(TemporalQuerySpec temporal) {
+            this.temporal = temporal == null ? TemporalQuerySpec.none() : temporal;
+            return this;
+        }
+
         public QueryRequest build() {
             return new QueryRequest(
                 query,
@@ -469,7 +542,8 @@ public record QueryRequest(
                 metadataConditions,
                 disableUserPromptPrefix,
                 relatedChunkNumber,
-                chunkPickMethod
+                chunkPickMethod,
+                temporal
             );
         }
     }

@@ -387,6 +387,11 @@ class EdgeProjectorTest {
         }
 
         @Override
+        public long quarantineRevision(String workspaceId) {
+            return delegate.quarantineRevision(workspaceId);
+        }
+
+        @Override
         public List<ProjectionEvent> claim(String workspaceId, int batchSize, String leaseOwner, Instant leaseUntil) {
             return delegate.claim(workspaceId, batchSize, leaseOwner, leaseUntil);
         }
@@ -440,6 +445,21 @@ class EdgeProjectorTest {
         ) {
             return delegate.withLease(workspaceId, eventId, leaseOwner, leaseGeneration, action);
         }
+
+    @Override
+    public boolean markProjectionUncertain(String workspaceId, String eventId) {
+        return delegate.markProjectionUncertain(workspaceId, eventId);
+    }
+
+    @Override
+    public java.util.Set<String> unsettledProjectionEdges(String workspaceId) {
+        return delegate.unsettledProjectionEdges(workspaceId);
+    }
+
+    @Override
+    public boolean clearProjectionUncertain(String workspaceId, String edgeId) {
+        return delegate.clearProjectionUncertain(workspaceId, edgeId);
+    }
 
         @Override
         public long lag(String workspaceId) {

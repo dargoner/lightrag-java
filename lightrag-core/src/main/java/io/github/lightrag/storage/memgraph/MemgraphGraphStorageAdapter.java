@@ -4,6 +4,7 @@ import io.github.lightrag.api.WorkspaceScope;
 import io.github.lightrag.storage.GraphStorageAdapter;
 import io.github.lightrag.storage.GraphStore;
 import io.github.lightrag.storage.neo4j.Neo4jGraphSnapshot;
+import io.github.lightrag.temporal.RelationProjectionStore;
 
 import java.util.Collection;
 import java.util.List;
@@ -22,6 +23,7 @@ import java.util.stream.Collectors;
  */
 public final class MemgraphGraphStorageAdapter implements GraphStorageAdapter {
     private final WorkspaceScopedMemgraphGraphStore graphStore;
+    private final RelationProjectionStore temporalProjectionStore;
 
     /** Creates the store (and its driver) for the workspace; both are closed by {@link #close()}. */
     public MemgraphGraphStorageAdapter(MemgraphGraphConfig config, String workspaceId) {
@@ -31,6 +33,12 @@ public final class MemgraphGraphStorageAdapter implements GraphStorageAdapter {
     /** Takes over the given store; ownership transfers to this adapter. */
     public MemgraphGraphStorageAdapter(WorkspaceScopedMemgraphGraphStore graphStore) {
         this.graphStore = Objects.requireNonNull(graphStore, "graphStore");
+        this.temporalProjectionStore = graphStore.temporalRelationProjectionStore();
+    }
+
+    @Override
+    public Optional<RelationProjectionStore> relationProjectionStore() {
+        return Optional.ofNullable(temporalProjectionStore);
     }
 
     @Override

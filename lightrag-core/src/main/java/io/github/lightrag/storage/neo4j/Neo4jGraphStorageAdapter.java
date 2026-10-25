@@ -5,6 +5,7 @@ import io.github.lightrag.api.WorkspaceScope;
 import io.github.lightrag.storage.GraphStorageAdapter;
 import io.github.lightrag.storage.GraphStore;
 import io.github.lightrag.storage.MutableGraphStore;
+import io.github.lightrag.temporal.RelationProjectionStore;
 
 import java.util.Collection;
 import java.util.List;
@@ -14,20 +15,34 @@ import java.util.stream.Collectors;
 
 public final class Neo4jGraphStorageAdapter implements GraphStorageAdapter {
     private final Projection projection;
+    private final RelationProjectionStore temporalProjectionStore;
 
     public Neo4jGraphStorageAdapter(Neo4jGraphConfig config, WorkspaceScope workspaceScope) {
-        this(new WorkspaceStoreProjection(new WorkspaceScopedNeo4jGraphStore(
+        this(new WorkspaceScopedNeo4jGraphStore(
             Objects.requireNonNull(config, "config"),
             Objects.requireNonNull(workspaceScope, "workspaceScope")
-        )));
+        ));
     }
 
     public Neo4jGraphStorageAdapter(WorkspaceScopedNeo4jGraphStore store) {
-        this(new WorkspaceStoreProjection(Objects.requireNonNull(store, "store")));
+        this(
+            new WorkspaceStoreProjection(Objects.requireNonNull(store, "store")),
+            store.temporalRelationProjectionStore()
+        );
     }
 
     public Neo4jGraphStorageAdapter(Projection projection) {
-        this.projection = Objects.requireNonNull(projection, "projection");
+        this(Objects.requireNonNull(projection, "projection"), null);
+    }
+
+    private Neo4jGraphStorageAdapter(Projection projection, RelationProjectionStore temporalProjectionStore) {
+        this.projection = projection;
+        this.temporalProjectionStore = temporalProjectionStore;
+    }
+
+    @Override
+    public Optional<RelationProjectionStore> relationProjectionStore() {
+        return Optional.ofNullable(temporalProjectionStore);
     }
 
     @Override

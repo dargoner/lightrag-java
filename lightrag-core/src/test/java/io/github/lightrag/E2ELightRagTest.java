@@ -305,7 +305,7 @@ class E2ELightRagTest {
         assertThat(Files.exists(exportPath)).isTrue();
         assertThat(Files.exists(tempDir.resolve("doc-1.export.payload.json"))).isFalse();
         assertThat(Files.readString(exportPath))
-            .contains("\"schemaVersion\":1")
+            .contains("\"schemaVersion\":2")
             .contains("\"vectors\":{}");
         var snapshot = ContentExport.read(Files.readAllBytes(exportPath));
         assertThat(snapshot.documents()).hasSize(1);
@@ -355,6 +355,199 @@ class E2ELightRagTest {
         assertThat(target.embeddingSpaceStore().load()).hasValueSatisfying(marker -> {
             assertThat(marker.modelIdentity()).isEqualTo("unknown");
             assertThat(marker.dimensions()).isEqualTo(2);
+        });
+    }
+
+    @Test
+    void contentExportVersionTwoCarriesAndRestoresTemporalState() {
+        var source = InMemoryStorageProvider.create();
+        var sourceRag = LightRag.builder()
+            .chatModel(new FakeChatModel())
+            .embeddingModel(new FakeEmbeddingModel())
+            .storage(source)
+            .build();
+        sourceRag.ingest(WORKSPACE, List.of(new Document("doc-1", "Title", "Alice works with Bob", Map.of())));
+        var legacyRelationId = relationId("alice", "bob");
+        var legacy = new SnapshotStore.Snapshot(
+            List.of(new DocumentStore.DocumentRecord("doc-1", "Title", "Alice works with Bob", Map.of())),
+            List.of(new ChunkStore.ChunkRecord("doc-1:0", "doc-1", "Alice works with Bob", 4, 0, Map.of())),
+            List.of(),
+            List.of(new GraphStore.RelationRecord(
+                legacyRelationId, "alice", "bob", "works_with", "Collaboration", 0.8d, "doc-1:0", "", Map.of()
+            )),
+            Map.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of()
+        );
+        source.temporalStateStore().restore(
+            WORKSPACE,
+            io.github.lightrag.persistence.LegacyTemporalBackfill.from(
+                legacy, WORKSPACE, Instant.parse("2026-10-20T00:00:00Z")
+            )
+        );
+
+        var artifact = sourceRag.exportData(WORKSPACE);
+
+        assertThat(new String(artifact, StandardCharsets.UTF_8))
+            .contains("\"schemaVersion\":2")
+            .contains("\"temporalStates\"")
+            .contains(legacyRelationId);
+
+        var target = InMemoryStorageProvider.create();
+        var targetRag = LightRag.builder()
+            .chatModel(new FakeChatModel())
+            .embeddingModel(new FakeEmbeddingModel())
+            .storage(target)
+            .build();
+        targetRag.importData(WORKSPACE, artifact);
+
+        var restored = target.temporalStateStore().capture(WORKSPACE);
+        assertThat(restored.assertions()).singleElement().satisfies(assertion -> {
+            assertThat(assertion.assertionId()).isEqualTo(legacyRelationId);
+            assertThat(assertion.timeUnknown()).isTrue();
+        });
+        assertThat(restored.documentValidities()).singleElement().satisfies(validity -> {
+            assertThat(validity.documentId()).isEqualTo("doc-1");
+            assertThat(validity.validityUnknown()).isTrue();
+        });
+        assertThat(ContentExport.read(artifact).temporalStates()).containsKey(WORKSPACE);
+    }
+
+    @Test
+    void importDataRejectsTemporalStateForAnotherWorkspace() {
+        var storage = InMemoryStorageProvider.create();
+        var rag = LightRag.builder()
+            .chatModel(new FakeChatModel())
+            .embeddingModel(new FakeEmbeddingModel())
+            .storage(storage)
+            .build();
+        var otherWorkspace = "other-workspace";
+        var legacy = new SnapshotStore.Snapshot(
+            List.of(new DocumentStore.DocumentRecord("doc-1", "Title", "Body", Map.of())),
+            List.of(),
+            List.of(),
+            List.of(new GraphStore.RelationRecord(
+                "rel-1", "A", "B", "works_with", "A works with B", 0.5d, null, "", Map.of()
+            )),
+            Map.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of()
+        );
+        var artifact = ContentExport.writeBytes(new SnapshotStore.Snapshot(
+            List.of(new DocumentStore.DocumentRecord("doc-1", "Title", "Body", Map.of())),
+            List.of(),
+            List.of(),
+            List.of(),
+            Map.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            Map.of(otherWorkspace, io.github.lightrag.persistence.LegacyTemporalBackfill.from(
+                legacy, otherWorkspace, Instant.parse("2026-10-20T00:00:00Z")
+            ))
+        ));
+
+        assertThatThrownBy(() -> rag.importData(WORKSPACE, artifact))
+            .isInstanceOf(io.github.lightrag.temporal.TemporalValidationException.class)
+            .hasMessageContaining(otherWorkspace);
+    }
+
+    @Test
+    void importDataBackfillsVersionOneExportWithUnknownTemporalState() {
+        var artifact = """
+            {
+              "schemaVersion": 1,
+              "createdAt": "2026-03-15T00:00:00Z",
+              "payload": {
+                "documents": [
+                  {"id": "doc-1", "title": "Title", "content": "Alice works with Bob", "metadata": {}}
+                ],
+                "chunks": [
+                  {
+                    "id": "doc-1:0",
+                    "documentId": "doc-1",
+                    "text": "Alice works with Bob",
+                    "tokenCount": 4,
+                    "order": 0,
+                    "metadata": {}
+                  }
+                ],
+                "entities": [
+                  {
+                    "id": "alice",
+                    "name": "Alice",
+                    "type": "person",
+                    "description": "Alice",
+                    "aliases": [],
+                    "sourceChunkIds": ["doc-1:0"]
+                  },
+                  {
+                    "id": "bob",
+                    "name": "Bob",
+                    "type": "person",
+                    "description": "Bob",
+                    "aliases": [],
+                    "sourceChunkIds": ["doc-1:0"]
+                  }
+                ],
+                "relations": [
+                  {
+                    "relationId": "legacy-rel",
+                    "srcId": "alice",
+                    "tgtId": "bob",
+                    "keywords": "works_with",
+                    "description": "Alice works with Bob",
+                    "weight": 0.8,
+                    "sourceId": "doc-1:0",
+                    "filePath": "",
+                    "attributes": {}
+                  }
+                ],
+                "vectors": {}
+              }
+            }
+            """;
+        var storage = InMemoryStorageProvider.create();
+        var rag = LightRag.builder()
+            .chatModel(new FakeChatModel())
+            .embeddingModel(new FakeEmbeddingModel())
+            .storage(storage)
+            .build();
+
+        rag.importData(WORKSPACE, artifact.getBytes(StandardCharsets.UTF_8));
+
+        var state = storage.temporalStateStore().capture(WORKSPACE);
+        var expectedEdgeId = io.github.lightrag.temporal.FactIdentity.edgeId(
+            WORKSPACE,
+            "works_with",
+            io.github.lightrag.temporal.Directionality.UNDIRECTED,
+            "alice",
+            "bob"
+        );
+        assertThat(state.assertions()).singleElement().satisfies(assertion -> {
+            assertThat(assertion.assertionId()).isEqualTo("legacy-rel");
+            assertThat(assertion.projectedEdgeId()).isEqualTo(expectedEdgeId);
+            assertThat(assertion.timeUnknown()).isTrue();
+            assertThat(assertion.validitySource())
+                .isEqualTo(io.github.lightrag.temporal.ValiditySource.ASSERTION_ONLY);
+            assertThat(assertion.status()).isEqualTo(io.github.lightrag.temporal.AssertionStatus.ACTIVE);
+        });
+        assertThat(state.documentValidities()).singleElement().satisfies(validity -> {
+            assertThat(validity.documentId()).isEqualTo("doc-1");
+            assertThat(validity.validityUnknown()).isTrue();
+            assertThat(validity.status()).isEqualTo(io.github.lightrag.temporal.DocumentStatus.UNKNOWN);
+        });
+        assertThat(state.outboxEvents()).singleElement().satisfies(event -> {
+            assertThat(event.edgeId()).isEqualTo(expectedEdgeId);
+            assertThat(event.eventType()).isEqualTo(io.github.lightrag.temporal.ProjectionEvent.UPSERT);
         });
     }
 
@@ -440,7 +633,7 @@ class E2ELightRagTest {
 
         var artifact = sourceRag.exportData(WORKSPACE);
 
-        assertThat(new String(artifact, StandardCharsets.UTF_8)).startsWith("{\"schemaVersion\":1");
+        assertThat(new String(artifact, StandardCharsets.UTF_8)).startsWith("{\"schemaVersion\":2");
 
         var target = InMemoryStorageProvider.create();
         var targetRag = LightRag.builder()

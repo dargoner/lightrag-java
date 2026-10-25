@@ -11,6 +11,7 @@ import io.github.lightrag.indexing.RelationCanonicalizer;
 import io.github.lightrag.ontology.AttributeJsonCodec;
 import io.github.lightrag.storage.GraphStore;
 import io.github.lightrag.storage.MutableGraphStore;
+import io.github.lightrag.temporal.RelationProjectionStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -60,6 +61,7 @@ public final class FalkorDbGraphStore implements MutableGraphStore, AutoCloseabl
     private final Driver driver;
     private final boolean ownsDriver;
     private final String graphName;
+    private final String workspaceId;
     private final Graph graph;
 
     public FalkorDbGraphStore(FalkorDbGraphConfig config, String workspaceId) {
@@ -74,7 +76,8 @@ public final class FalkorDbGraphStore implements MutableGraphStore, AutoCloseabl
     FalkorDbGraphStore(Driver driver, String workspaceId, boolean ownsDriver) {
         this.driver = Objects.requireNonNull(driver, "driver");
         this.ownsDriver = ownsDriver;
-        this.graphName = FalkorDbSupport.graphName(Objects.requireNonNull(workspaceId, "workspaceId"));
+        this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
+        this.graphName = FalkorDbSupport.graphName(this.workspaceId);
         var targetGraph = driver.graph(graphName);
         try {
             bootstrapEntityIdIndex(targetGraph);
@@ -85,6 +88,11 @@ public final class FalkorDbGraphStore implements MutableGraphStore, AutoCloseabl
             throw exception;
         }
         this.graph = targetGraph;
+    }
+
+    /** Predicate-level temporal projection bound to this workspace graph (capability B). */
+    public RelationProjectionStore temporalRelationProjectionStore() {
+        return new FalkorDbTemporalProjectionStore(graph, workspaceId);
     }
 
     @Override

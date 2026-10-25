@@ -26,6 +26,7 @@ import org.eclipse.rdf4j.model.Resource;
 import org.eclipse.rdf4j.model.Statement;
 import org.eclipse.rdf4j.model.ValueFactory;
 import org.eclipse.rdf4j.model.impl.SimpleValueFactory;
+import org.eclipse.rdf4j.model.vocabulary.RDF;
 import org.eclipse.rdf4j.rio.RDFFormat;
 import org.eclipse.rdf4j.rio.Rio;
 import org.junit.jupiter.api.Test;
@@ -326,12 +327,21 @@ class ProvidentFundFixtureTest {
         IRI shPath = values.createIRI(SH, "path");
         IRI shDatatype = values.createIRI(SH, "datatype");
         IRI shMaxCount = values.createIRI(SH, "maxCount");
+        IRI owlDatatypeProperty = values.createIRI(
+            "http://www.w3.org/2002/07/owl#", "DatatypeProperty"
+        );
         Model shapes = parse(shacl);
         Model vocabulary = parse(turtle);
 
         Map<String, Resource> shapeByProperty = new HashMap<>();
         for (Statement statement : shapes.filter(null, shPath, null)) {
-            shapeByProperty.put(labelOf(vocabulary, statement.getObject()), statement.getSubject());
+            // Relation and document-validity shapes also carry sh:path values;
+            // only entity datatype properties are owner-scoped attribute shapes.
+            if (!(statement.getObject() instanceof Resource path)
+                || vocabulary.filter(path, RDF.TYPE, owlDatatypeProperty).isEmpty()) {
+                continue;
+            }
+            shapeByProperty.put(labelOf(vocabulary, path), statement.getSubject());
         }
         List<String> allEntityProperties = ontology.entityTypes().stream()
             .flatMap(type -> type.properties().stream())

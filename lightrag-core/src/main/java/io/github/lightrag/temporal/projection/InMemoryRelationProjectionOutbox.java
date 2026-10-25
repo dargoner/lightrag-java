@@ -25,6 +25,7 @@ public final class InMemoryRelationProjectionOutbox implements RelationProjectio
     private final Supplier<Instant> clock;
     private final int maxAttempts;
     private final Map<String, LinkedHashMap<String, Entry>> eventsByWorkspace = new LinkedHashMap<>();
+    private final Map<String, Long> quarantineRevisions = new LinkedHashMap<>();
 
     public InMemoryRelationProjectionOutbox() {
         this(Instant::now, DEFAULT_MAX_ATTEMPTS);
@@ -134,6 +135,12 @@ public final class InMemoryRelationProjectionOutbox implements RelationProjectio
         }
         entry.processedAt = at;
         entry.deadLetter = false;
+        // Acknowledgement and clearing the obligation are one critical section: a crash between
+        // them would otherwise quarantine an edge whose write was durably completed.
+        if (entry.uncertain) {
+            bumpQuarantineRevision(workspaceId);
+        }
+        entry.uncertain = false;
         clearLease(entry);
         return true;
     }
@@ -175,6 +182,79 @@ public final class InMemoryRelationProjectionOutbox implements RelationProjectio
         return events(workspaceId).values().stream()
             .filter(entry -> entry.processedAt == null)
             .count();
+    }
+
+    @Override
+    public synchronized boolean markProjectionUncertain(String workspaceId, String eventId) {
+        Entry entry = events(workspaceId).get(Objects.requireNonNull(eventId, "eventId"));
+        if (entry == null) {
+            return false;
+        }
+        bumpQuarantineRevision(workspaceId);
+        entry.uncertain = true;
+        return true;
+    }
+
+    @Override
+    public synchronized java.util.Set<String> unsettledProjectionEdges(String workspaceId) {
+        java.util.Set<String> edges = new java.util.LinkedHashSet<>();
+        for (Entry entry : events(workspaceId).values()) {
+            if (entry.uncertain) {
+                edges.add(entry.event.edgeId());
+            }
+        }
+        return java.util.Set.copyOf(edges);
+    }
+
+    @Override
+    public synchronized boolean clearProjectionUncertain(String workspaceId, String edgeId) {
+        Objects.requireNonNull(edgeId, "edgeId");
+        boolean cleared = false;
+        for (Entry entry : events(workspaceId).values()) {
+            if (entry.event.edgeId().equals(edgeId) && entry.uncertain) {
+                entry.uncertain = false;
+                cleared = true;
+            }
+        }
+        if (cleared) {
+            bumpQuarantineRevision(workspaceId);
+        }
+        return true;
+    }
+
+    @Override
+    public synchronized long quarantineRevision(String workspaceId) {
+        return quarantineRevisions.getOrDefault(Objects.requireNonNull(workspaceId, "workspaceId"), 0L);
+    }
+
+    private void bumpQuarantineRevision(String workspaceId) {
+        quarantineRevisions.merge(workspaceId, 1L, Long::sum);
+    }
+
+    @Override
+    public synchronized List<ProjectionEvent> list(String workspaceId) {
+        return events(workspaceId).values().stream()
+            .map(entry -> entry.event)
+            .sorted(java.util.Comparator.comparing(ProjectionEvent::eventId))
+            .toList();
+    }
+
+    @Override
+    public synchronized void replaceAll(String workspaceId, List<ProjectionEvent> events) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(events, "events");
+        // Restoring drops obligations wholesale; a reader must not mistake a quarantine that
+        // disappeared inside its read window for a workspace that was never quarantined.
+        bumpQuarantineRevision(workspaceId);
+        eventsByWorkspace.remove(workspaceId);
+        for (ProjectionEvent event : events) {
+            if (!workspaceId.equals(event.workspaceId())) {
+                throw new IllegalArgumentException(
+                    "outbox event belongs to workspace " + event.workspaceId() + " instead of " + workspaceId
+                );
+            }
+            enqueue(event);
+        }
     }
 
     /**
@@ -244,6 +324,7 @@ public final class InMemoryRelationProjectionOutbox implements RelationProjectio
         private long leaseGeneration;
         private Instant processedAt;
         private boolean deadLetter;
+        private boolean uncertain;
         private String lastError;
 
         private Entry(ProjectionEvent event) {

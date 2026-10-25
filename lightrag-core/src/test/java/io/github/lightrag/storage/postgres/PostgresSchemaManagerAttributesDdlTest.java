@@ -16,9 +16,9 @@ import java.util.logging.Logger;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Pins the attribute-column DDL without a live PostgreSQL: fresh schemas declare the column, and
- * the upgrade path is a replay-safe pair of {@code ALTER TABLE IF EXISTS ... ADD COLUMN IF NOT
- * EXISTS} statements, so bootstrapping an old schema any number of times converges.
+ * Pins the temporal schema-upgrade DDL without a live PostgreSQL: fresh schemas declare the
+ * attribute and projection-obligation columns, and the upgrade paths are replay-safe so
+ * bootstrapping an old schema any number of times converges.
  */
 class PostgresSchemaManagerAttributesDdlTest {
     private static final PostgresStorageConfig CONFIG = new PostgresStorageConfig(
@@ -63,6 +63,27 @@ class PostgresSchemaManagerAttributesDdlTest {
         assertThat(executed).allSatisfy(sql -> assertThat(sql)
             .contains("ALTER TABLE IF EXISTS")
             .contains("ADD COLUMN IF NOT EXISTS attributes TEXT NOT NULL DEFAULT '{}'"));
+    }
+
+    @Test
+    void outboxObligationMarkerIsAddedAndIndexedForUpgradedSchemas() throws Exception {
+        var executed = new ArrayList<String>();
+        var manager = new PostgresSchemaManager(new UnusedDataSource(), CONFIG);
+        var ensure = PostgresSchemaManager.class.getDeclaredMethod(
+            "ensureOutboxUncertainColumn", Statement.class);
+        ensure.setAccessible(true);
+
+        ensure.invoke(manager, recordingStatement(executed));
+        ensure.invoke(manager, recordingStatement(executed));
+
+        assertThat(executed).hasSize(2).allSatisfy(sql -> assertThat(sql)
+            .contains("ALTER TABLE IF EXISTS \"rag\".\"lr_relation_projection_outbox\"")
+            .contains("ADD COLUMN IF NOT EXISTS projection_uncertain BOOLEAN NOT NULL DEFAULT FALSE"));
+
+        // The replayed bootstrap keeps the marker scan indexed on fresh and upgraded schemas.
+        assertThat(PostgresSchemaManager.temporalStatements(CONFIG)).anySatisfy(sql -> assertThat(sql)
+            .contains("CREATE INDEX IF NOT EXISTS \"lr_relation_projection_outbox_uncertain_idx\"")
+            .contains("(workspace_id, projection_uncertain)"));
     }
 
     @Test

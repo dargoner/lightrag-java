@@ -86,6 +86,7 @@ public record DocumentLifecycleEvent(
         }
     }
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
     public boolean isDocumentScoped() {
         return targetProvisionId == null;
     }

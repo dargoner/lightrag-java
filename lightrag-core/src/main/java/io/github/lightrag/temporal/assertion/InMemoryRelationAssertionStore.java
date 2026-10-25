@@ -233,6 +233,48 @@ public final class InMemoryRelationAssertionStore implements RelationAssertionSt
     }
 
     @Override
+    public List<RelationAssertion> exportAll(String workspaceId) {
+        lock.lock();
+        try {
+            return List.copyOf(workspaceSnapshot(workspaceId));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public void replaceAll(String workspaceId, List<RelationAssertion> assertions) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(assertions, "assertions");
+        lock.lock();
+        try {
+            TreeMap<String, RelationAssertion> workspace = new TreeMap<>();
+            Map<String, String> idempotency = new HashMap<>();
+            for (RelationAssertion assertion : assertions) {
+                if (!workspaceId.equals(assertion.workspaceId())) {
+                    throw new TemporalValidationException(
+                        TemporalDiagnostics.CORRECTION_SCOPE_MISMATCH,
+                        "assertion " + assertion.assertionId() + " belongs to workspace "
+                            + assertion.workspaceId() + " instead of " + workspaceId
+                    );
+                }
+                if (workspace.putIfAbsent(assertion.assertionId(), assertion) != null) {
+                    throw new TemporalValidationException(
+                        TemporalDiagnostics.CORRECTION_SCOPE_MISMATCH,
+                        "duplicate assertionId in snapshot: " + assertion.assertionId()
+                    );
+                }
+                idempotency.put(assertion.idempotencyKey(), assertion.assertionId());
+            }
+            assertionsByWorkspace.put(workspaceId, workspace);
+            idempotencyByWorkspace.put(workspaceId, idempotency);
+            linksByWorkspace.remove(workspaceId);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
     public List<FactBinding> findActiveFacts(
         String workspaceId,
         String relationType,
@@ -492,9 +534,47 @@ public final class InMemoryRelationAssertionStore implements RelationAssertionSt
         return workspace == null ? List.of() : List.copyOf(workspace.values());
     }
 
-    private List<SupersedeLink> links(String workspaceId) {
-        Map<String, SupersedeLink> links = linksByWorkspace.get(workspaceId);
-        return links == null ? List.of() : List.copyOf(links.values());
+    @Override
+    public List<SupersedeLink> links(String workspaceId) {
+        lock.lock();
+        try {
+            Map<String, SupersedeLink> links = linksByWorkspace.get(workspaceId);
+            return links == null ? List.of() : List.copyOf(links.values());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public void replaceLinks(String workspaceId, List<SupersedeLink> links) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(links, "links");
+        lock.lock();
+        try {
+            linksByWorkspace.remove(workspaceId);
+            for (SupersedeLink link : links) {
+                if (!workspaceId.equals(link.workspaceId())) {
+                    throw new TemporalValidationException(
+                        TemporalDiagnostics.CORRECTION_SCOPE_MISMATCH,
+                        "supersede link belongs to workspace " + link.workspaceId()
+                            + " instead of " + workspaceId
+                    );
+                }
+                TreeMap<String, RelationAssertion> workspace = assertionsByWorkspace.get(workspaceId);
+                RelationAssertion previous = workspace == null ? null : workspace.get(link.previousAssertionId());
+                RelationAssertion next = workspace == null ? null : workspace.get(link.nextAssertionId());
+                requireValidLink(
+                    workspaceId,
+                    previous,
+                    next,
+                    link.previousAssertionId(),
+                    link.nextAssertionId()
+                );
+                recordLink(link);
+            }
+        } finally {
+            lock.unlock();
+        }
     }
 
     private void recordLink(SupersedeLink link) {

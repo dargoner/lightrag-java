@@ -13,6 +13,7 @@ import io.github.lightrag.indexing.RelationCanonicalizer;
 import io.github.lightrag.ontology.AttributeJsonCodec;
 import io.github.lightrag.storage.GraphStore;
 import io.github.lightrag.storage.MutableGraphStore;
+import io.github.lightrag.temporal.RelationProjectionStore;
 
 import java.io.UnsupportedEncodingException;
 import java.util.ArrayList;
@@ -62,6 +63,14 @@ public final class NebulaGraphStore implements MutableGraphStore, AutoCloseable 
         this.pool = Objects.requireNonNull(pool, "pool");
         this.ownsPool = ownsPool;
         this.workspaceId = NebulaSupport.requireNonBlank(workspaceId, "workspaceId");
+    }
+
+    /**
+     * Predicate-level temporal projection on this space. Nebula has no atomic conditional update,
+     * so the returned store advertises capability C and relies on a local guard vertex.
+     */
+    public RelationProjectionStore temporalRelationProjectionStore() {
+        return new NebulaTemporalProjectionStore(pool, workspaceId);
     }
 
     @Override

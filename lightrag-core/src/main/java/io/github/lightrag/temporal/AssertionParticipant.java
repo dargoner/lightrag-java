@@ -35,14 +35,17 @@ public record AssertionParticipant(String role, String entityId, int ordinal, St
         entityType = entityType == null ? null : entityType.strip();
     }
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
     public boolean isSubject() {
         return SUBJECT.equals(role);
     }
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
     public boolean isObject() {
         return OBJECT.equals(role);
     }
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
     public boolean isIdentityRole() {
         return isSubject() || isObject();
     }

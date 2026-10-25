@@ -57,6 +57,25 @@ public final class InMemoryVectorStore implements HybridVectorStore {
     }
 
     @Override
+    public void deleteIds(String namespace, List<String> ids) {
+        var targetNamespace = Objects.requireNonNull(namespace, "namespace");
+        Objects.requireNonNull(ids, "ids");
+        var writeLock = lock.writeLock();
+        writeLock.lock();
+        try {
+            var namespaceRecords = recordsByNamespace.get(targetNamespace);
+            if (namespaceRecords == null) {
+                return;
+            }
+            for (var id : ids) {
+                namespaceRecords.remove(Objects.requireNonNull(id, "id"));
+            }
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    @Override
     public List<VectorMatch> search(String namespace, List<Double> queryVector, int topK) {
         Objects.requireNonNull(queryVector, "queryVector");
         if (topK <= 0) {

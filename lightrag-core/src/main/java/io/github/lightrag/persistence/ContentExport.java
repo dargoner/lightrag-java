@@ -21,7 +21,14 @@ import java.util.Objects;
  * {@link FileSnapshotStore}, the envelope is a single document and never carries vectors.
  */
 public record ContentExport(int schemaVersion, String createdAt, SnapshotPayload payload) {
-    public static final int CURRENT_SCHEMA_VERSION = 1;
+    /**
+     * Version history: 1 - content only; 2 - content plus workspace-scoped temporal state
+     * (assertions, supersede links, document validities/events/provision windows, edge projections,
+     * outbox). Version 1 imports are backfilled with time-unknown assertions and validity-unknown
+     * documents.
+     */
+    public static final int CURRENT_SCHEMA_VERSION = 2;
+    public static final int LEGACY_SCHEMA_VERSION = 1;
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper().findAndRegisterModules();
 
     public ContentExport {
@@ -104,10 +111,11 @@ public record ContentExport(int schemaVersion, String createdAt, SnapshotPayload
     }
 
     private static SnapshotStore.Snapshot parse(ContentExport export) {
-        if (export.schemaVersion() != CURRENT_SCHEMA_VERSION) {
+        if (export.schemaVersion() < LEGACY_SCHEMA_VERSION
+            || export.schemaVersion() > CURRENT_SCHEMA_VERSION) {
             throw new StorageException(
                 "Unsupported content export schemaVersion: " + export.schemaVersion()
-                    + " (supported: " + CURRENT_SCHEMA_VERSION + ")"
+                    + " (supported: " + LEGACY_SCHEMA_VERSION + ".." + CURRENT_SCHEMA_VERSION + ")"
             );
         }
         return export.toSnapshot();

@@ -1,5 +1,6 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.SqlIdentifiers;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -10,6 +11,7 @@ public record MySqlStorageConfig(
     String tablePrefix
 ) {
     private static final Pattern IDENTIFIER_PATTERN = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+    private static final int MAX_IDENTIFIER_LENGTH = 64;
 
     public MySqlStorageConfig {
         jdbcUrl = requireNonBlank(jdbcUrl, "jdbcUrl");
@@ -23,7 +25,21 @@ public record MySqlStorageConfig(
     }
 
     public String tableName(String baseName) {
-        return validateIdentifier(tablePrefix + requireNonBlank(baseName, "baseName"), "table name");
+        String desired = tablePrefix + requireNonBlank(baseName, "baseName");
+        return validateIdentifier(
+            SqlIdentifiers.shorten(desired, MAX_IDENTIFIER_LENGTH),
+            "table name");
+    }
+
+    /**
+     * MySQL scopes CHECK constraint names to the schema, so each name must embed the table identity
+     * and stay within the identifier limit.
+     */
+    public String checkConstraintName(String baseName, String suffix) {
+        String desired = "ck_" + tableName(baseName) + "_" + requireNonBlank(suffix, "suffix");
+        return validateIdentifier(
+            SqlIdentifiers.shorten(desired, MAX_IDENTIFIER_LENGTH),
+            "constraint name");
     }
 
     private static String validatePrefix(String prefix) {

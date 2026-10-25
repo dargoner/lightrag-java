@@ -7,6 +7,8 @@ import io.github.lightrag.ontology.AttributeJsonCodec;
 import io.github.lightrag.storage.GraphStore;
 import io.github.lightrag.storage.GraphViewTraversal;
 import io.github.lightrag.storage.MutableGraphStore;
+import io.github.lightrag.temporal.ProjectionCapability;
+import io.github.lightrag.temporal.RelationProjectionStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.neo4j.driver.AuthTokens;
@@ -45,6 +47,7 @@ import java.util.Set;
 public class WorkspaceScopedNeo4jGraphStore implements MutableGraphStore, AutoCloseable {
     private static final String ENTITY_LABEL = "Entity";
     private static final String RELATION_TYPE = "RELATION";
+    private static final int BOOTSTRAP_ATTEMPTS = 3;
     private static final Logger log = LoggerFactory.getLogger(WorkspaceScopedNeo4jGraphStore.class);
 
     private final Driver driver;
@@ -128,6 +131,28 @@ public class WorkspaceScopedNeo4jGraphStore implements MutableGraphStore, AutoCl
             }
             throw exception;
         }
+    }
+
+    /**
+     * Predicate-level temporal projection store backed by this store's driver and session config.
+     * Only single-workspace stores can own a temporal projection, matching the write path.
+     */
+    public RelationProjectionStore temporalRelationProjectionStore() {
+        requireSingleWorkspace("temporalRelationProjectionStore");
+        return new CypherTemporalProjectionStore(
+            driver,
+            sessionConfig,
+            workspaceId,
+            temporalProjectionCapability()
+        );
+    }
+
+    /**
+     * Capability declaration for the temporal projection. Subclasses with a narrower dialect
+     * override this instead of inheriting a stronger promise.
+     */
+    protected ProjectionCapability temporalProjectionCapability() {
+        return CypherTemporalProjectionStore.neo4jCapability();
     }
 
     private boolean isMultiWorkspace() {
@@ -1225,14 +1250,45 @@ public class WorkspaceScopedNeo4jGraphStore implements MutableGraphStore, AutoCl
     private void bootstrap() {
         // Auto-commit sessions, not a managed transaction: Memgraph rejects constraint and index
         // manipulation inside multi-command transactions, and Neo4j accepts the same statements in
-        // either mode.
-        try (var session = driver.session(sessionConfig)) {
-            for (var statement : bootstrapStatements()) {
-                session.run(statement).consume();
+        // either mode. A concurrent instance can also commit a new counter duplicate between the
+        // consolidation and the uniqueness-constraint DDL, or race the DDL itself, so a failed
+        // attempt is retried: every statement is idempotent and the consolidation removes whatever
+        // appeared in between.
+        RuntimeException failure = null;
+        for (var attempt = 1; attempt <= BOOTSTRAP_ATTEMPTS; attempt++) {
+            try (var session = driver.session(sessionConfig)) {
+                for (var statement : bootstrapStatements()) {
+                    session.run(statement).consume();
+                }
+                return;
+            } catch (RuntimeException exception) {
+                failure = exception;
             }
-        } catch (RuntimeException exception) {
-            throw new StorageException("Neo4j graph bootstrap failed", exception);
         }
+        throw new StorageException("Neo4j graph bootstrap failed", failure);
+    }
+
+    /**
+     * Consolidates legacy duplicate counters in a single write transaction. Every counter is written
+     * first, so the write locks are held before the maximum is read: a concurrent incident bump
+     * either commits before this statement (and is included in the maximum) or waits, and can never
+     * be overwritten by a lower revision. The node holding the maximum is kept, so consolidation
+     * never lowers the fence.
+     */
+    protected static String quarantineRevisionConsolidationStatement() {
+        return """
+            MATCH (state:%s)
+            WITH state.workspaceId AS workspaceId, collect(state) AS states
+            WHERE size(states) > 1
+            UNWIND states AS state
+            SET state.revision = coalesce(state.revision, 0)
+            WITH workspaceId, collect(state) AS states, max(state.revision) AS revision
+            WITH revision, head([candidate IN states WHERE candidate.revision = revision]) AS keep, states
+            UNWIND states AS state
+            WITH keep, state
+            WHERE state <> keep
+            DETACH DELETE state
+            """.formatted(CypherTemporalProjectionStore.QUARANTINE_REVISION_LABEL);
     }
 
     /**
@@ -1250,7 +1306,27 @@ public class WorkspaceScopedNeo4jGraphStore implements MutableGraphStore, AutoCl
             """
             CREATE CONSTRAINT neo4j_relation_scoped_id IF NOT EXISTS
             FOR ()-[relation:%s]-() REQUIRE relation.scopedId IS UNIQUE
-            """.formatted(RELATION_TYPE)
+            """.formatted(RELATION_TYPE),
+            """
+            CREATE CONSTRAINT neo4j_temporal_edge_version_scoped_id IF NOT EXISTS
+            FOR (guard:%s) REQUIRE guard.scopedId IS UNIQUE
+            """.formatted(CypherTemporalProjectionStore.GUARD_LABEL),
+            """
+            CREATE INDEX neo4j_temporal_edge_version_workspace IF NOT EXISTS
+            FOR (guard:%s) ON (guard.workspaceId)
+            """.formatted(CypherTemporalProjectionStore.GUARD_LABEL),
+            """
+            CREATE CONSTRAINT neo4j_temporal_relation_scoped_id IF NOT EXISTS
+            FOR ()-[relation:%s]-() REQUIRE relation.scopedId IS UNIQUE
+            """.formatted(CypherTemporalProjectionStore.RELATION_TYPE),
+            // A workspace that predates the uniqueness constraint may hold duplicate revision
+            // nodes; installing the constraint over them fails and would break every restart.
+            // Consolidate them at the highest observed revision, then drop the extras.
+            quarantineRevisionConsolidationStatement(),
+            """
+            CREATE CONSTRAINT neo4j_temporal_quarantine_revision_workspace IF NOT EXISTS
+            FOR (state:%s) REQUIRE state.workspaceId IS UNIQUE
+            """.formatted(CypherTemporalProjectionStore.QUARANTINE_REVISION_LABEL)
         );
     }
 

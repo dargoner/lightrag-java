@@ -37,6 +37,7 @@ public final class MixQueryStrategy implements QueryStrategy {
     private final QueryStrategy hybridStrategy;
     private final ContextAssembler contextAssembler;
     private final QueryBudgeting budgeting;
+    private final String workspaceId;
 
     public MixQueryStrategy(
         EmbeddingModel embeddingModel,
@@ -45,18 +46,32 @@ public final class MixQueryStrategy implements QueryStrategy {
         ContextAssembler contextAssembler,
         TokenCounter tokenCounter
     ) {
+        this(embeddingModel, storageProvider, hybridStrategy, contextAssembler, tokenCounter, null);
+    }
+
+    public MixQueryStrategy(
+        EmbeddingModel embeddingModel,
+        StorageProvider storageProvider,
+        QueryStrategy hybridStrategy,
+        ContextAssembler contextAssembler,
+        TokenCounter tokenCounter,
+        String workspaceId
+    ) {
         this.embeddingModel = Objects.requireNonNull(embeddingModel, "embeddingModel");
         this.storageProvider = Objects.requireNonNull(storageProvider, "storageProvider");
         this.hybridStrategy = Objects.requireNonNull(hybridStrategy, "hybridStrategy");
         this.contextAssembler = Objects.requireNonNull(contextAssembler, "contextAssembler");
         this.budgeting = new QueryBudgeting(tokenCounter);
+        this.workspaceId = workspaceId == null || workspaceId.isBlank() ? null : workspaceId.strip();
     }
 
     @Override
     public QueryContext retrieve(QueryRequest request) {
         var query = Objects.requireNonNull(request, "request");
+        var temporalActive = TemporalQuerySupport.isActive(query);
         if (storageProvider instanceof OneShotRetrievalStore oneShotRetrievalStore
-            && oneShotRetrievalStore.supportsMixRetrieval()) {
+            && oneShotRetrievalStore.supportsMixRetrieval()
+            && (!temporalActive || oneShotRetrievalStore.supportsTemporalRetrieval())) {
             return retrieveOneShotMix(query, oneShotRetrievalStore);
         }
         return retrieveBranchingMix(query);
@@ -139,16 +154,22 @@ public final class MixQueryStrategy implements QueryStrategy {
         var vectorSearchMs = elapsedMillis(vectorSearchStartedAt);
 
         var graphStartedAt = System.nanoTime();
-        var retrieval = oneShotRetrievalStore.retrieveMix(entityMatches, relationMatches, chunkMatches);
+        var retrieval = oneShotRetrievalStore.retrieveMix(entityMatches, relationMatches, chunkMatches, query.temporal());
         var entities = budgeting.limitEntities(retrieval.entities(), query.maxEntityTokens());
         var relations = budgeting.limitRelations(retrieval.relations(), query.maxRelationTokens());
         var graphMs = elapsedMillis(graphStartedAt);
 
         var mergeStartedAt = System.nanoTime();
-        var matchedChunks = QueryMetadataFilterSupport.filterChunks(metadataPlan, ChunkMerges.roundRobinChunks(List.of(
-                retrieval.graphChunks(),
-                retrieval.directChunks()
-            ))).stream()
+        var mergedGraphAndDirect = ChunkMerges.roundRobinChunks(List.of(
+            retrieval.graphChunks(),
+            retrieval.directChunks()
+        ));
+        var matchedChunks = QueryMetadataFilterSupport.filterChunks(metadataPlan, TemporalQuerySupport.filterChunksByDocumentValidity(
+                storageProvider,
+                workspaceId,
+                query.temporal(),
+                mergedGraphAndDirect
+            )).stream()
             .limit(query.chunkTopK())
             .toList();
         var mergeFilterMs = elapsedMillis(mergeStartedAt);
@@ -198,7 +219,7 @@ public final class MixQueryStrategy implements QueryStrategy {
             query.chunkTopK()
         );
         var chunkVectorSearchMs = elapsedMillis(vectorSearchStartedAt);
-        var directChunks = loadDirectChunks(matches);
+        var directChunks = loadDirectChunks(query, matches);
         return new DirectChunkPass(queryVector, List.copyOf(directChunks.chunks().values()), directChunks.oneShotUsed(), embedMs, chunkVectorSearchMs, query.chunkTopK(), matches.size());
     }
 
@@ -262,37 +283,53 @@ public final class MixQueryStrategy implements QueryStrategy {
             searchTopK
         );
         var chunkVectorSearchMs = elapsedMillis(vectorSearchStartedAt);
-        var directChunks = loadDirectChunks(matches);
+        var directChunks = loadDirectChunks(query, matches);
         return new DirectChunkPass(queryVector, List.copyOf(directChunks.chunks().values()), directChunks.oneShotUsed(), 0L, chunkVectorSearchMs, searchTopK, matches.size());
     }
 
-    private DirectChunkLoad loadDirectChunks(List<io.github.lightrag.storage.VectorStore.VectorMatch> matches) {
+    private DirectChunkLoad loadDirectChunks(QueryRequest query, List<io.github.lightrag.storage.VectorStore.VectorMatch> matches) {
         var directChunks = new LinkedHashMap<String, ScoredChunk>();
-        if (storageProvider instanceof OneShotRetrievalStore oneShotRetrievalStore) {
-            for (var chunk : oneShotRetrievalStore.retrieveChunks(matches).chunks()) {
+        final boolean oneShotUsed;
+        var temporalActive = !query.temporal().disablesAllFilters();
+        if (storageProvider instanceof OneShotRetrievalStore oneShotRetrievalStore
+            && (!temporalActive || oneShotRetrievalStore.supportsTemporalRetrieval())) {
+            var retrieved = temporalActive
+                ? oneShotRetrievalStore.retrieveChunks(matches, query.temporal())
+                : oneShotRetrievalStore.retrieveChunks(matches);
+            for (var chunk : retrieved.chunks()) {
                 directChunks.merge(
                     chunk.chunkId(),
                     chunk,
                     (left, right) -> left.score() >= right.score() ? left : right
                 );
             }
-            return new DirectChunkLoad(directChunks, true);
-        }
-        var chunksById = storageProvider.chunkStore().loadAll(matches.stream()
-            .map(io.github.lightrag.storage.VectorStore.VectorMatch::id)
-            .toList());
-        for (var match : matches) {
-            var chunk = chunksById.get(match.id());
-            if (chunk == null) {
-                continue;
+            oneShotUsed = true;
+        } else {
+            var chunksById = storageProvider.chunkStore().loadAll(matches.stream()
+                .map(io.github.lightrag.storage.VectorStore.VectorMatch::id)
+                .toList());
+            for (var match : matches) {
+                var chunk = chunksById.get(match.id());
+                if (chunk == null) {
+                    continue;
+                }
+                directChunks.merge(
+                    match.id(),
+                    new ScoredChunk(match.id(), toChunk(chunk), match.score()),
+                    (left, right) -> left.score() >= right.score() ? left : right
+                );
             }
-            directChunks.merge(
-                match.id(),
-                new ScoredChunk(match.id(), toChunk(chunk), match.score()),
-                (left, right) -> left.score() >= right.score() ? left : right
-            );
+            oneShotUsed = false;
         }
-        return new DirectChunkLoad(directChunks, false);
+        var temporalFiltered = TemporalQuerySupport.filterChunksByDocumentValidity(
+            storageProvider,
+            workspaceId,
+            query.temporal(),
+            List.copyOf(directChunks.values())
+        );
+        var filtered = new LinkedHashMap<String, ScoredChunk>();
+        temporalFiltered.forEach(chunk -> filtered.put(chunk.chunkId(), chunk));
+        return new DirectChunkLoad(filtered, oneShotUsed);
     }
 
     private static void mergeDirectChunks(

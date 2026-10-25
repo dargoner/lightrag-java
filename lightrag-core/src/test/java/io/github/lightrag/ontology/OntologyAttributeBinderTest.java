@@ -275,6 +275,111 @@ class OntologyAttributeBinderTest {
     }
 
     @Test
+    void constraintViolationsDropTheValueAndReportTheProperty() {
+        OntologyProperty status = new OntologyProperty(
+            "Status",
+            OntologyPropertyType.STRING,
+            null,
+            new PropertyConstraints(
+                false, null, 1, false, List.of("ACTIVE", "INACTIVE"),
+                null, null, null, null, null, null),
+            null
+        );
+        Ontology ontology = new Ontology(
+            List.of(new OntologyEntityType("Person", null, List.of(status), null)),
+            List.of(),
+            null,
+            Map.of()
+        );
+
+        BoundAttributes bound = BINDER.bindEntity(
+            OntologyAttributeSchema.from(ontology),
+            "chunk-c",
+            "Person",
+            json("{\"Status\":\"UNKNOWN\"}")
+        );
+
+        assertThat(bound.values()).isEmpty();
+        assertThat(bound.diagnostics())
+            .extracting(UnmatchedLabel::rawLabel, UnmatchedLabel::reason)
+            .containsExactly(tuple(
+                "Status", UnmatchedLabel.Reason.ATTRIBUTE_CONSTRAINT_VIOLATION));
+    }
+
+    @Test
+    void defaultsFillMissingValuesAndMissingRequiredIsReported() {
+        OntologyProperty country = new OntologyProperty(
+            "country",
+            OntologyPropertyType.STRING,
+            null,
+            new PropertyConstraints(
+                false, null, 1, false, null, null,
+                null, null, null, null, "CN"),
+            null
+        );
+        OntologyProperty code = new OntologyProperty(
+            "code",
+            OntologyPropertyType.STRING,
+            null,
+            new PropertyConstraints(
+                true, null, 1, false, null, null,
+                null, null, null, null, null),
+            null
+        );
+        Ontology ontology = new Ontology(
+            List.of(new OntologyEntityType("Person", null, List.of(country, code), null)),
+            List.of(),
+            null,
+            Map.of()
+        );
+
+        BoundAttributes bound = BINDER.bindEntity(
+            OntologyAttributeSchema.from(ontology),
+            "chunk-d",
+            "Person",
+            json("{}")
+        );
+
+        assertThat(bound.values()).containsExactly(Map.entry("country", "CN"));
+        assertThat(bound.diagnostics())
+            .extracting(UnmatchedLabel::rawLabel, UnmatchedLabel::reason)
+            .containsExactly(tuple(
+                "code", UnmatchedLabel.Reason.ATTRIBUTE_CONSTRAINT_VIOLATION));
+    }
+
+    @Test
+    void structurallyInvalidProvidedValueDoesNotFallBackToTheDefault() {
+        OntologyProperty country = new OntologyProperty(
+            "country",
+            OntologyPropertyType.STRING,
+            null,
+            new PropertyConstraints(
+                false, null, 1, false, null, null,
+                null, null, null, null, "CN"),
+            null
+        );
+        Ontology ontology = new Ontology(
+            List.of(new OntologyEntityType("Person", null, List.of(country), null)),
+            List.of(),
+            null,
+            Map.of()
+        );
+
+        BoundAttributes bound = BINDER.bindEntity(
+            OntologyAttributeSchema.from(ontology),
+            "chunk-e",
+            "Person",
+            json("{\"country\":{\"nested\":1}}")
+        );
+
+        assertThat(bound.values()).doesNotContainKey("country");
+        assertThat(bound.diagnostics())
+            .extracting(UnmatchedLabel::rawLabel, UnmatchedLabel::reason)
+            .containsExactly(tuple(
+                "country", UnmatchedLabel.Reason.INVALID_ATTRIBUTE_VALUE));
+    }
+
+    @Test
     void diagnosticsAreSortedByOwnerThenRawLabel() {
         BoundAttributes bound = BINDER.bindRelation(
             schema(), "chunk-11", "Likes", json("{\"Zeta\":1,\"Score\":\"x\",\"Alpha\":2}"));

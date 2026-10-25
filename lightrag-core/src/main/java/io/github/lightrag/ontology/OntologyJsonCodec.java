@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.type.LogicalType;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.github.lightrag.api.GraphExtractionOptions;
 import io.github.lightrag.temporal.TemporalProfile;
 import io.github.lightrag.temporal.TemporalValidationException;
@@ -109,6 +110,7 @@ public final class OntologyJsonCodec {
         module.addDeserializer(OntologyPropertyType.class, new OntologyPropertyTypeDeserializer());
         module.addSerializer(TemporalProfile.class, new TemporalProfileSerializer());
         mapper.registerModule(module);
+        mapper.registerModule(new JavaTimeModule());
         mapper.setSerializationInclusion(JsonInclude.Include.ALWAYS);
         mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         if (canonical) {

@@ -62,6 +62,57 @@ final class NebulaSupport {
             + "weight double, source_id string, file_path string, workspace_id string, "
             + ATTRIBUTES_COLUMN + " string);";
 
+    /**
+     * Guard tag for predicate-level temporal projections. The scalar fence columns stay native for
+     * lookups; the complete §9.3 payload is stored as canonical JSON because nGQL 3.x has no
+     * arbitrary map/list column and no conditional UPDATE.
+     */
+    static final String CREATE_TEMPORAL_GUARD_TAG_STATEMENT =
+        "CREATE TAG IF NOT EXISTS temporal_edge_version("
+            + "workspace_id string, edge_id string, scoped_id string, relation_type string, "
+            + "directionality string, src_id string, tgt_id string, status string, "
+            + "projection_version int64, source_watermark int64, tombstone bool, "
+            + "updated_at_ms int64, payload string);";
+
+    /** Stable physical edge type for temporal projections; relationType stays a property. */
+    static final String CREATE_TEMPORAL_RELATION_EDGE_STATEMENT =
+        "CREATE EDGE IF NOT EXISTS temporal_relation("
+            + "workspace_id string, edge_id string, scoped_id string, relation_type string, "
+            + "directionality string, src_id string, tgt_id string, status string, "
+            + "projection_version int64, source_watermark int64, tombstone bool, "
+            + "updated_at_ms int64, payload string);";
+
+    /**
+     * Incidents live outside the guard tag because an {@code INSERT VERTEX} replaces every value of
+     * a tag and tombstone writes rebuild the guard from scratch.
+     */
+    static final String CREATE_TEMPORAL_INCIDENT_TAG_STATEMENT =
+        "CREATE TAG IF NOT EXISTS temporal_edge_incident("
+            + "workspace_id string, edge_id string, scoped_id string, reason string, "
+            + "source_watermark int64, projection_version int64, recorded_at_ms int64);";
+
+    /**
+     * Durable monotonic revision of quarantine transitions. Readers bracket a payload read with two
+     * samples; without a value that survives the clear, a quarantine that starts and ends inside one
+     * read window would be invisible. Level C has no atomic bump, so writers read-then-write this
+     * single vertex and must be serialized like every other temporal write.
+     */
+    static final String CREATE_TEMPORAL_QUARANTINE_REVISION_TAG_STATEMENT =
+        "CREATE TAG IF NOT EXISTS temporal_quarantine_revision("
+            + "workspace_id string, revision int64);";
+
+    static final String CREATE_TEMPORAL_GUARD_INDEX_STATEMENT =
+        "CREATE TAG INDEX IF NOT EXISTS idx_temporal_guard_workspace_edge "
+            + "ON temporal_edge_version(workspace_id(64), edge_id(64));";
+
+    static final String CREATE_TEMPORAL_INCIDENT_INDEX_STATEMENT =
+        "CREATE TAG INDEX IF NOT EXISTS idx_temporal_incident_workspace_edge "
+            + "ON temporal_edge_incident(workspace_id(64), edge_id(64));";
+
+    static final String CREATE_TEMPORAL_RELATION_INDEX_STATEMENT =
+        "CREATE EDGE INDEX IF NOT EXISTS idx_temporal_relation_workspace_edge "
+            + "ON temporal_relation(workspace_id(64), edge_id(64));";
+
     static final String DESCRIBE_TAG_STATEMENT = "DESCRIBE TAG entity;";
 
     static final String DESCRIBE_EDGE_STATEMENT = "DESCRIBE EDGE directed;";
@@ -177,6 +228,33 @@ final class NebulaSupport {
     }
 
     /**
+     * Stable int64 rank for a temporal relation edge. Without an explicit rank every predicate
+     * between the same endpoints shares rank 0 and Nebula overwrites the earlier physical edge;
+     * deriving the rank from the scoped predicate identity keeps distinct predicates apart.
+     */
+    static long edgeRank(String scopedId) {
+        byte[] digest = sha256(scopedId);
+        long rank = 0L;
+        for (var index = 0; index < Long.BYTES; index++) {
+            rank = (rank << 8) | (digest[index] & 0xFFL);
+        }
+        rank &= Long.MAX_VALUE;
+        return rank == 0L ? 1L : rank;
+    }
+
+    /** Reads an integer column, failing loudly instead of coercing a wrong type to zero. */
+    static long integer(ValueWrapper value, String description) {
+        if (value == null) {
+            throw new StorageException("NebulaGraph " + description + " is missing");
+        }
+        try {
+            return value.asLong();
+        } catch (InvalidValueException exception) {
+            throw new StorageException("NebulaGraph " + description + " is not an integer value", exception);
+        }
+    }
+
+    /**
      * A double-quoted nGQL string literal. Only backslash, double quote, newline, carriage return
      * and tab are escaped - everything else (including CJK, emoji, backticks, semicolons and
      * percent signs) passes through unchanged, verified against the 3.8 parser.
@@ -241,9 +319,17 @@ final class NebulaSupport {
                 awaitSpaceReady(session, config.space());
                 run(session, "create entity tag", CREATE_TAG_STATEMENT);
                 run(session, "create directed edge", CREATE_EDGE_STATEMENT);
+                run(session, "create temporal guard tag", CREATE_TEMPORAL_GUARD_TAG_STATEMENT);
+                run(session, "create temporal incident tag", CREATE_TEMPORAL_INCIDENT_TAG_STATEMENT);
+                run(session, "create temporal quarantine revision tag",
+                    CREATE_TEMPORAL_QUARANTINE_REVISION_TAG_STATEMENT);
+                run(session, "create temporal relation edge", CREATE_TEMPORAL_RELATION_EDGE_STATEMENT);
                 run(session, "create entity workspace index", CREATE_ENTITY_WORKSPACE_INDEX_STATEMENT);
                 run(session, "create directed workspace index", CREATE_DIRECTED_WORKSPACE_INDEX_STATEMENT);
                 run(session, "create directed workspace relation index", CREATE_DIRECTED_WORKSPACE_RELATION_INDEX_STATEMENT);
+                run(session, "create temporal guard index", CREATE_TEMPORAL_GUARD_INDEX_STATEMENT);
+                run(session, "create temporal incident index", CREATE_TEMPORAL_INCIDENT_INDEX_STATEMENT);
+                run(session, "create temporal relation index", CREATE_TEMPORAL_RELATION_INDEX_STATEMENT);
                 awaitSchemaReady(session);
                 ensureAttributesSchema(session, config.space());
                 awaitAttributesWritable(session, config.space());
@@ -551,10 +637,12 @@ final class NebulaSupport {
     }
 
     private static String sha256Hex(String value) {
+        return HexFormat.of().formatHex(sha256(value));
+    }
+
+    private static byte[] sha256(String value) {
         try {
-            return HexFormat.of().formatHex(
-                MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))
-            );
+            return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException("SHA-256 digest is unavailable", exception);
         }

@@ -52,6 +52,16 @@ public final class JdbcJsonCodec {
         return readJson(value, OBJECT);
     }
 
+    /** Generic JSON serialization used by the temporal stores' structured columns. */
+    public static String writeJsonValue(Object value) {
+        return writeJson(Objects.requireNonNull(value, "value"));
+    }
+
+    /** Generic JSON deserialization used by the temporal stores' structured columns. */
+    public static <T> T readJsonValue(String value, TypeReference<T> typeReference) {
+        return readJson(value, typeReference);
+    }
+
     public static String writeStringList(List<String> value) {
         return writeJson(Objects.requireNonNull(value, "value"));
     }

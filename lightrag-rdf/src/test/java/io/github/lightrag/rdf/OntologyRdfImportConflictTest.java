@@ -1,5 +1,6 @@
 package io.github.lightrag.rdf;
 
+import io.github.lightrag.ontology.Ontology;
 import io.github.lightrag.ontology.OntologyEntityType;
 import io.github.lightrag.ontology.OntologyPattern;
 import io.github.lightrag.ontology.OntologyProperty;
@@ -222,10 +223,22 @@ class OntologyRdfImportConflictTest {
     }
 
     @Test
-    void lgValueTypeTakesPrecedenceOverRdfsRange() {
-        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+    void lgValueTypeConflictingWithRdfsRangeFailsClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
             :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
                 lg:valueType "integer" ; rdfs:range xsd:string .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("conflicting types")
+            .hasMessageContaining("INTEGER")
+            .hasMessageContaining("STRING");
+    }
+
+    @Test
+    void lgValueTypeAgreeingWithRdfsRangeIsAccepted() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                lg:valueType "integer" ; rdfs:range xsd:integer .
             """));
 
         assertThat(personProperties(result).get(0).type())
@@ -535,11 +548,479 @@ class OntologyRdfImportConflictTest {
             .isEqualTo(new SourceBinding("t", "c", null, null, Boolean.TRUE));
     }
 
+    @Test
+    void shaclDatatypeConflictingWithRangeFailsClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:integer ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("conflicting types")
+            .hasMessageContaining("rdfs:range")
+            .hasMessageContaining("sh:datatype");
+    }
+
+    @Test
+    void malformedShaclCountsFailClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:integer .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:integer ;
+                              sh:minCount "1.5" ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("sh:minCount value is not an integer");
+    }
+
+    @Test
+    void multipleShaclCountsFailClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:integer .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:integer ;
+                              sh:maxCount 1, 2 ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("sh:maxCount must have exactly one value");
+    }
+
+    @Test
+    void zeroMaxCountFailsClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:integer .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:integer ; sh:maxCount 0 ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("sh:maxCount 0");
+    }
+
+    @Test
+    void unparsableShaclPatternFailsClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ;
+                              sh:pattern "[A-Z" ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("not a valid regular expression");
+    }
+
+    @Test
+    void anchoredShaclPatternKeepsItsFullMatchMeaning() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ;
+                              sh:pattern "^[a-c]+$" ] .
+            """));
+
+        OntologyProperty property = personProperties(result).get(0);
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "abc")).isEmpty();
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "xxabc")).isPresent();
+    }
+
+    @Test
+    void nonLiteralShaclInMemberFailsClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ; sh:in ( :Org ) ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("sh:in member must be a literal");
+    }
+
+    @Test
+    void standalonePropertyShapeIsReportedAsUnsupported() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:integer .
+            :OrphanShape a sh:PropertyShape ; sh:path :p ; sh:datatype xsd:integer .
+            """));
+
+        assertThat(result.warnings()).anyMatch(warning ->
+            warning.contains("UNSUPPORTED_CONSTRUCT")
+                && warning.contains("standalone SHACL PropertyShape"));
+    }
+
+    @Test
+    void nodeShapeClosedIsReportedAsUnsupported() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:closed true ; sh:ignoredProperties ( rdf:type ) ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ] .
+            """));
+
+        assertThat(result.warnings()).anyMatch(warning ->
+            warning.contains("sh:closed on a NodeShape"));
+    }
+
+    @Test
+    void disjointShaclAndExtensionEnumsFailClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string ; lg:enumValue "b" .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ; sh:in ( "a" ) ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("disjoint");
+    }
+
+    @Test
+    void importedDefaultValueIsNormalizedForItsType() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                lg:valueType "integer" ; lg:defaultValue "3" .
+            """));
+
+        assertThat(personProperties(result).get(0).constraints().defaultValue())
+            .isEqualTo(3L);
+    }
+
+    @Test
+    void multipleShaclPatternsAreKeptAsASeparateConstraintSet() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ;
+                              sh:pattern "^(?:[a-z]+)$" ;
+                              sh:pattern "^(?:[a-c]+)$" ] .
+            """));
+
+        assertThat(personProperties(result).get(0).constraints().patterns())
+            .containsExactly(
+                "(?s:.*)(?:^(?:[a-c]+)\\z)(?s:.*)",
+                "(?s:.*)(?:^(?:[a-z]+)\\z)(?s:.*)"
+            );
+    }
+
+    @Test
+    void alternationWithOneAnchorDoesNotBecomeAFullMatch() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ;
+                              sh:pattern "^a|b$" ] .
+            """));
+
+        OntologyProperty property = personProperties(result).get(0);
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "ax")).isEmpty();
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "xxxxb")).isEmpty();
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "c")).isPresent();
+    }
+
+    @Test
+    void searchWrapperKeepsDotLineSensitive() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ;
+                              sh:pattern "a.b" ] .
+            """));
+
+        OntologyProperty property = personProperties(result).get(0);
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "a\nb")).isPresent();
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "xxaxbyy")).isEmpty();
+    }
+
+    @Test
+    void anchoredEmptyPatternStillOnlyAdmitsTheEmptyValue() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ;
+                              sh:pattern "^(?:)$" ] .
+            """));
+
+        OntologyProperty property = personProperties(result).get(0);
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "anything")).isPresent();
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "\n")).isPresent();
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "\u0085")).isPresent();
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "")).isEmpty();
+    }
+
+    @Test
+    void paddedStringEnumMemberFailsClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ;
+                              sh:in ( " a " ) ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("trimmed");
+    }
+
+    @Test
+    void numericEnumMemberMustUseTheDeclaredDatatype() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:double .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:double ;
+                              sh:in ( "1"^^xsd:decimal ) ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("declares");
+    }
+
+    @Test
+    void rdfsRangeDatatypeAloneStillFencesEnumMembers() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:double .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:in ( "1"^^xsd:decimal ) ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("decimal");
+    }
+
+    @Test
+    void datatypeOnAnotherShapeAloneStillFencesEnumMembers() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person .
+            :Typed a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:double ; sh:minCount 1 ] .
+            :Enumerated a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:in ( "1"^^xsd:decimal ) ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("decimal");
+    }
+
+    @Test
+    void xmlSchemaShorthandClassesUseTheirOwnUnicodeSets() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ;
+                              sh:pattern "^\\\\w+$" ] .
+            """));
+
+        OntologyProperty property = personProperties(result).get(0);
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "café")).isEmpty();
+        // XPath \w excludes punctuation, so "_" is not a word character there.
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "_")).isPresent();
+    }
+
+    @Test
+    void everyTargetOfAPropertyShapeIsImported() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :r a owl:ObjectProperty ; rdfs:label "r" .
+            :P sh:path :r ; sh:targetClass :Person, :Org ; sh:class :Org .
+            """));
+
+        OntologyPattern expected = new OntologyPattern("Person", "Org");
+        OntologyPattern other = new OntologyPattern("Org", "Org");
+        assertThat(relation(result.ontology(), "r").patterns())
+            .containsExactlyInAnyOrder(expected, other);
+    }
+
+    @Test
+    void referencedShapeKeepsItsOwnTargets() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :r a owl:ObjectProperty ; rdfs:label "r" .
+            :S sh:targetClass :Person ; sh:property :P .
+            :P sh:path :r ; sh:targetClass :Org ; sh:class :Org .
+            """));
+
+        assertThat(relation(result.ontology(), "r").patterns())
+            .containsExactlyInAnyOrder(
+                new OntologyPattern("Person", "Org"),
+                new OntologyPattern("Org", "Org")
+            );
+    }
+
+    @Test
+    void unanchoredShaclPatternSearchesAnywhere() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ;
+                              sh:pattern "[a-c]+" ] .
+            """));
+
+        OntologyProperty property = personProperties(result).get(0);
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "xxabcxx")).isEmpty();
+        assertThat(io.github.lightrag.ontology.PropertyConstraintValidator.violation(
+            property, "xyz")).isPresent();
+    }
+
+    @Test
+    void shaclFlagsFailClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ;
+                              sh:pattern "^[a-z]+$" ; sh:flags "i" ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("sh:flags");
+    }
+
+    @Test
+    void negativeMinCountFailsClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ;
+                              sh:minCount -1 ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("minCount");
+    }
+
+    @Test
+    void languageTaggedShaclInMemberFailsClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ;
+                              sh:in ( "a"@en "b" ) ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("language-tagged");
+    }
+
+    @Test
+    void shaclInMembersWithDifferentDatatypesFailClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ;
+                              sh:in ( "1"^^xsd:integer "a" ) ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("different datatypes");
+    }
+
+    @Test
+    void emptyShaclInListFailsClosedAsContradictory() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ; sh:in () ] .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("contradict");
+    }
+
+    @Test
+    void nodeShapeWithoutExplicitTypeIsDiscoveredThroughItsTarget() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :PersonShape sh:targetClass :Person ;
+                sh:property [ sh:path :p ; sh:datatype xsd:string ; sh:minCount 1 ] .
+            """));
+
+        assertThat(personProperties(result).get(0).constraints().required()).isTrue();
+    }
+
+    @Test
+    void propertyShapeWithImplicitClassTargetIsDiscovered() {
+        ImportResult result = OntologyRdfImporter.importOntology(doc("""
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string .
+            :pShape sh:targetClass :Person ; sh:path :p ;
+                sh:datatype xsd:string ; sh:minCount 1 .
+            """));
+
+        assertThat(personProperties(result).get(0).constraints().required()).isTrue();
+        assertThat(result.warnings()).noneMatch(warning ->
+            warning.contains("standalone SHACL PropertyShape"));
+    }
+
+    @Test
+    void unsatisfiableExtensionFailsClosed() {
+        assertThatThrownBy(() -> OntologyRdfImporter.importOntology(doc("""
+            :p a owl:DatatypeProperty ; rdfs:label "p" ; lg:owner :Person ;
+                rdfs:range xsd:string ; lg:unsatisfiable "true"^^xsd:boolean .
+            """)))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("contradict");
+    }
+
     private static java.util.List<OntologyProperty> personProperties(ImportResult result) {
         OntologyEntityType person = result.ontology().entityTypes().stream()
             .filter(type -> type.label().equals("Person"))
             .findFirst()
             .orElseThrow();
         return person.properties();
+    }
+
+    private static OntologyRelationType relation(Ontology ontology, String label) {
+        return ontology.relationTypes().stream()
+            .filter(type -> type.label().equals(label))
+            .findFirst()
+            .orElseThrow();
     }
 }

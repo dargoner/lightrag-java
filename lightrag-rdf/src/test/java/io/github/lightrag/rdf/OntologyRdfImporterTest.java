@@ -1,13 +1,27 @@
 package io.github.lightrag.rdf;
 
 import io.github.lightrag.ontology.Ontology;
+import io.github.lightrag.ontology.OntologyCardinality;
+import io.github.lightrag.ontology.OntologyConflictPolicy;
 import io.github.lightrag.ontology.OntologyEntityType;
 import io.github.lightrag.ontology.OntologyPattern;
 import io.github.lightrag.ontology.OntologyProperty;
 import io.github.lightrag.ontology.OntologyPropertyType;
+import io.github.lightrag.ontology.OntologyRelationContract;
 import io.github.lightrag.ontology.OntologyRelationType;
+import io.github.lightrag.ontology.OntologyRoleConstraint;
+import io.github.lightrag.ontology.PropertyConstraintValidator;
 import io.github.lightrag.ontology.SourceBinding;
+import io.github.lightrag.temporal.Directionality;
+import io.github.lightrag.temporal.DocumentType;
+import io.github.lightrag.temporal.TemporalProfileKind;
+import io.github.lightrag.temporal.TimePrecision;
+import io.github.lightrag.temporal.ValidityRequirement;
+import io.github.lightrag.temporal.ValiditySource;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -387,17 +401,289 @@ class OntologyRdfImporterTest {
             ttl,
             RdfImportOptions.builder().allowUnknownAxioms(true).build()
         );
-        assertThat(warned.warnings()).anyMatch(w -> w.contains("#subClassOf"));
-        assertThat(warned.warnings()).anyMatch(w -> w.contains("owl:imports is never followed"));
-        assertThat(warned.warnings()).anyMatch(w -> w.contains("shacl#NodeShape"));
-        assertThat(warned.stats().ignoredAxiomStatements()).isEqualTo(3);
+        assertThat(warned.warnings())
+            .anyMatch(w -> w.contains("references undeclared parent"));
+        assertThat(warned.warnings())
+            .anyMatch(w -> w.contains("owl:imports") && w.contains("is never followed"));
+        assertThat(warned.warnings())
+            .anyMatch(w -> w.startsWith("UNSUPPORTED_CONSTRUCT:") && w.contains("NodeShape"));
+        assertThat(warned.stats().ignoredAxiomStatements()).isZero();
         assertThat(warned.warnings()).isSorted();
 
         ImportResult silent = OntologyRdfImporter.importOntology(
             ttl,
             RdfImportOptions.builder().allowUnknownAxioms(false).build()
         );
-        assertThat(silent.warnings()).isEmpty();
+        // Supported constructs stay silent; unsupported constructs are always
+        // reported regardless of allowUnknownAxioms.
+        assertThat(silent.warnings())
+            .noneMatch(w -> w.contains("Ignored unsupported"))
+            .anyMatch(w -> w.contains("is never followed"))
+            .anyMatch(w -> w.startsWith("UNSUPPORTED_CONSTRUCT:") && w.contains("NodeShape"));
+    }
+
+    @Test
+    void importsSubClassOfAbstractionAndReportsInheritanceProblems() {
+        String ttl = """
+            @prefix : <https://example.com/onto#> .
+            @prefix lg: <https://example.com/lg#> .
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+            :Agent a owl:Class ; rdfs:label "Agent" ; lg:abstract true .
+            :Person a owl:Class ; rdfs:label "Person" ; rdfs:subClassOf :Agent .
+            :Employee a owl:Class ; rdfs:label "Employee" ;
+                rdfs:subClassOf :Person, :Missing .
+            """;
+
+        ImportResult result = importWithExtensionNamespace(ttl);
+
+        assertThat(entity(result.ontology(), "Agent").abstractType()).isTrue();
+        assertThat(entity(result.ontology(), "Agent").parentTypes()).isEmpty();
+        assertThat(entity(result.ontology(), "Person").parentTypes()).containsExactly("Agent");
+        assertThat(entity(result.ontology(), "Employee").parentTypes()).containsExactly("Person");
+        assertThat(result.warnings()).anyMatch(w -> w.contains("undeclared parent"));
+
+        String cyclic = """
+            @prefix : <https://example.com/onto#> .
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+            :A a owl:Class ; rdfs:label "A" ; rdfs:subClassOf :B .
+            :B a owl:Class ; rdfs:label "B" ; rdfs:subClassOf :A .
+            """;
+
+        ImportResult cycle = importWithExtensionNamespace(cyclic);
+
+        assertThat(cycle.warnings())
+            .anyMatch(w -> w.contains("Inheritance cycle detected"));
+    }
+
+    @Test
+    void importsRelationContractVocabularyAndSymmetricPropertyType() {
+        String ttl = """
+            @prefix : <https://example.com/onto#> .
+            @prefix lg: <https://example.com/lg#> .
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+            :Person a owl:Class ; rdfs:label "Person" .
+            :Organization a owl:Class ; rdfs:label "Organization" .
+
+            :worksAt a owl:ObjectProperty, owl:SymmetricProperty ;
+                rdfs:label "works at" ;
+                lg:directionality "SYMMETRIC" ;
+                lg:domainType :Person ;
+                lg:rangeType :Organization ;
+                lg:role [ a lg:RoleConstraint ; lg:roleName "SUBJECT" ;
+                          lg:minCount 1 ; lg:maxCount 1 ; lg:allowedType :Person ] ,
+                        [ a lg:RoleConstraint ; lg:roleName "OBJECT" ;
+                          lg:minCount 1 ; lg:maxCount 1 ; lg:allowedType :Organization ] ;
+                lg:cardinality [ a lg:Cardinality ; lg:keyRole "SUBJECT" ;
+                                 lg:maxCount 1 ; lg:perTimePoint true ] ;
+                lg:temporalProfile [ a lg:TemporalProfile ; lg:kind "STATE_WINDOW" ;
+                                     lg:validity "REQUIRED" ; lg:validitySource "DOCUMENT_ONLY" ;
+                                     lg:defaultPrecision "DAY" ; lg:openEndedAllowed true ;
+                                     lg:unknownAllowed false ; lg:documentType "LAW" ] ;
+                lg:conflictPolicy "PREFER_LATER" .
+            """;
+
+        OntologyRelationType relation = relation(
+            importWithExtensionNamespace(ttl).ontology(), "works at"
+        );
+        OntologyRelationContract contract = relation.contract();
+
+        assertThat(contract).isNotNull();
+        assertThat(contract.directionality()).isEqualTo(Directionality.SYMMETRIC);
+        assertThat(contract.domainTypes()).containsExactly("Person");
+        assertThat(contract.rangeTypes()).containsExactly("Organization");
+        assertThat(contract.roles())
+            .extracting(
+                OntologyRoleConstraint::role,
+                OntologyRoleConstraint::minCount,
+                OntologyRoleConstraint::maxCount,
+                OntologyRoleConstraint::entityTypes
+            )
+            .containsExactly(
+                tuple("OBJECT", 1, 1, List.of("Organization")),
+                tuple("SUBJECT", 1, 1, List.of("Person"))
+            );
+        assertThat(contract.cardinality())
+            .isEqualTo(new OntologyCardinality(Set.of("SUBJECT"), 1, true));
+        assertThat(contract.temporalProfile().kind()).isEqualTo(TemporalProfileKind.STATE_WINDOW);
+        assertThat(contract.temporalProfile().validity()).isEqualTo(ValidityRequirement.REQUIRED);
+        assertThat(contract.temporalProfile().defaultPrecision()).isEqualTo(TimePrecision.DAY);
+        assertThat(contract.temporalProfile().validitySource()).isEqualTo(ValiditySource.DOCUMENT_ONLY);
+        assertThat(contract.temporalProfile().documentTypes()).containsExactly(DocumentType.LAW);
+        assertThat(contract.temporalProfile().openEndedAllowed()).isTrue();
+        assertThat(contract.temporalProfile().unknownAllowed()).isFalse();
+        assertThat(contract.conflictPolicy()).isEqualTo(OntologyConflictPolicy.PREFER_LATER);
+    }
+
+    @Test
+    void symmetricPropertyAndDirectionalityConflictFailsClosed() {
+        String ttl = """
+            @prefix : <https://example.com/onto#> .
+            @prefix lg: <https://example.com/lg#> .
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+            :knows a owl:ObjectProperty, owl:SymmetricProperty ;
+                rdfs:label "knows" ; lg:directionality "DIRECTED" .
+            """;
+
+        assertThatThrownBy(() -> importWithExtensionNamespace(ttl))
+            .isInstanceOf(OntologyImportException.class)
+            .hasMessageContaining("owl:SymmetricProperty");
+    }
+
+    @Test
+    void importsSupportedShaclHintsAndCountsAsConstraints() {
+        String ttl = """
+            @prefix : <https://example.com/onto#> .
+            @prefix lg: <https://example.com/lg#> .
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+            :Person a owl:Class ; rdfs:label "Person" .
+            :name a owl:DatatypeProperty ; rdfs:label "name" ; lg:owner :Person .
+            :knows a owl:ObjectProperty ; rdfs:label "knows" .
+
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :name ; sh:datatype xsd:string ;
+                              sh:minCount 1 ; sh:maxCount 1 ] ,
+                            [ sh:path :knows ; sh:class :Person ; sh:nodeKind sh:IRI ] .
+            """;
+
+        ImportResult result = importWithExtensionNamespace(ttl);
+        OntologyEntityType person = entity(result.ontology(), "Person");
+        OntologyProperty name = person.properties().get(0);
+
+        assertThat(name.name()).isEqualTo("name");
+        assertThat(name.type()).isEqualTo(OntologyPropertyType.STRING);
+        assertThat(name.constraints()).isNotNull();
+        assertThat(name.constraints().required()).isTrue();
+        assertThat(name.constraints().minCount()).isNull();
+        assertThat(name.constraints().maxCount()).isEqualTo(1);
+        assertThat(relation(result.ontology(), "knows").patterns())
+            .extracting(OntologyPattern::sourceLabel, OntologyPattern::targetLabel)
+            .containsExactly(tuple("Person", "Person"));
+        assertThat(result.warnings())
+            .noneMatch(w -> w.contains("sh:minCount"))
+            .noneMatch(w -> w.contains("sh:maxCount"));
+    }
+
+    @Test
+    void importsShaclValueConstraintsIntoPropertyDeclarations() {
+        String ttl = """
+            @prefix : <https://example.com/onto#> .
+            @prefix lg: <https://example.com/lg#> .
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+            :Person a owl:Class ; rdfs:label "Person" .
+            :status a owl:DatatypeProperty ; rdfs:label "status" ; lg:owner :Person .
+            :score a owl:DatatypeProperty ; rdfs:label "score" ; lg:owner :Person .
+            :joined a owl:DatatypeProperty ; rdfs:label "joined" ; lg:owner :Person .
+
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :status ; sh:datatype xsd:string ;
+                              sh:minCount 1 ; sh:maxCount 1 ;
+                              sh:pattern "^[A-Z]+$" ;
+                              sh:in ( "ACTIVE" "INACTIVE" ) ] ,
+                            [ sh:path :score ; sh:datatype xsd:integer ;
+                              sh:minInclusive 1 ; sh:maxInclusive 10 ] ,
+                            [ sh:path :joined ; sh:datatype xsd:date ;
+                              sh:minInclusive "2020-01-01"^^xsd:date ;
+                              sh:maxInclusive "2024-12-31"^^xsd:date ] .
+            """;
+
+        OntologyEntityType person = entity(importWithExtensionNamespace(ttl).ontology(), "Person");
+
+        OntologyProperty status = person.properties().stream()
+            .filter(property -> property.name().equals("status"))
+            .findFirst()
+            .orElseThrow();
+        assertThat(status.constraints().required()).isTrue();
+        assertThat(status.constraints().maxCount()).isEqualTo(1);
+        assertThat(status.constraints().patterns())
+            .containsExactly("(?s:.*)(?:^[A-Z]+\\z)(?s:.*)");
+        assertThat(status.constraints().enumValues()).containsExactly("ACTIVE", "INACTIVE");
+
+        OntologyProperty score = person.properties().stream()
+            .filter(property -> property.name().equals("score"))
+            .findFirst()
+            .orElseThrow();
+        assertThat(score.constraints().minValue()).isEqualByComparingTo("1");
+        assertThat(score.constraints().maxValue()).isEqualByComparingTo("10");
+
+        OntologyProperty joined = person.properties().stream()
+            .filter(property -> property.name().equals("joined"))
+            .findFirst()
+            .orElseThrow();
+        assertThat(joined.constraints().minDate())
+            .isEqualTo(java.time.LocalDate.parse("2020-01-01"));
+        assertThat(joined.constraints().maxDate())
+            .isEqualTo(java.time.LocalDate.parse("2024-12-31"));
+    }
+
+    @Test
+    void importsExtensionConstraintTermsAndDefaultValue() {
+        String ttl = """
+            @prefix : <https://example.com/onto#> .
+            @prefix lg: <https://example.com/lg#> .
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+            :Person a owl:Class ; rdfs:label "Person" .
+            :priority a owl:DatatypeProperty ; rdfs:label "priority" ; lg:owner :Person ;
+                rdfs:range xsd:integer ;
+                lg:required true ; lg:unique true ; lg:maxCount 1 ;
+                lg:minValue 1 ; lg:maxValue 5 ; lg:defaultValue 3 .
+            """;
+
+        OntologyEntityType person = entity(importWithExtensionNamespace(ttl).ontology(), "Person");
+        OntologyProperty priority = person.properties().get(0);
+
+        assertThat(priority.constraints().required()).isTrue();
+        assertThat(priority.constraints().unique()).isTrue();
+        assertThat(priority.constraints().maxCount()).isEqualTo(1);
+        assertThat(priority.constraints().minValue()).isEqualByComparingTo("1");
+        assertThat(priority.constraints().maxValue()).isEqualByComparingTo("5");
+        assertThat(priority.constraints().defaultValue()).isEqualTo(3L);
+    }
+
+    @Test
+    void reportsImportsRestrictionsInverseAndSparqlAsUnsupported() {
+        String ttl = """
+            @prefix : <https://example.com/onto#> .
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+
+            :Person a owl:Class ; rdfs:label "Person" .
+            :knows a owl:ObjectProperty ; rdfs:label "knows" ; owl:inverseOf :knownBy .
+            :knownBy a owl:ObjectProperty ; rdfs:label "knownBy" .
+            :restriction a owl:Restriction ;
+                owl:onProperty :knows ; owl:minCardinality 1 .
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:sparql [ a sh:SPARQLConstraint ] .
+            """;
+
+        ImportResult result = OntologyRdfImporter.importOntology(ttl);
+
+        assertThat(result.warnings())
+            .anyMatch(w -> w.startsWith("UNSUPPORTED_CONSTRUCT:")
+                && w.contains("owl:inverseOf"))
+            .anyMatch(w -> w.startsWith("UNSUPPORTED_CONSTRUCT:")
+                && w.contains("owl:minCardinality"))
+            .anyMatch(w -> w.startsWith("UNSUPPORTED_CONSTRUCT:")
+                && w.contains("SHACL-SPARQL"));
     }
 
     @Test
@@ -408,5 +694,96 @@ class OntologyRdfImporterTest {
         assertThat(second.ontology()).isEqualTo(first.ontology());
         assertThat(second.warnings()).isEqualTo(first.warnings());
         assertThat(second.stats()).isEqualTo(first.stats());
+    }
+
+    @Test
+    void nonPortableWordPatternKeepsTheShaclTwinSoUnderscoreStaysRejected() {
+        String ttl = """
+            @prefix : <https://example.com/onto#> .
+            @prefix lg: <https://example.com/lg#> .
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+            :Person a owl:Class ; rdfs:label "Person" .
+            :code a owl:DatatypeProperty ; rdfs:label "code" ; lg:owner :Person ;
+                lg:pattern "\\\\w" .
+
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :code ; sh:datatype xsd:string ;
+                              sh:pattern "^(\\\\w)$" ] .
+            """;
+
+        OntologyProperty code = entity(importWithExtensionNamespace(ttl).ontology(), "Person")
+            .properties().stream()
+            .filter(property -> property.name().equals("code"))
+            .findFirst()
+            .orElseThrow();
+
+        // Java \w admits '_' while XPath \w does not, so neither constraint is redundant.
+        assertThat(code.constraints().patterns())
+            .hasSize(2)
+            .contains("\\w")
+            .anyMatch(pattern -> pattern.contains("[^\\p{P}\\p{Z}\\p{C}]"));
+        assertThat(PropertyConstraintValidator.violation(code, "_")).isPresent();
+        assertThat(PropertyConstraintValidator.violation(code, "a")).isEmpty();
+    }
+
+    @Test
+    void nonPortableDigitClassKeepsTheShaclTwinSoUnicodeDigitsStayRejected() {
+        String ttl = """
+            @prefix : <https://example.com/onto#> .
+            @prefix lg: <https://example.com/lg#> .
+            @prefix owl: <http://www.w3.org/2002/07/owl#> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+            :Person a owl:Class ; rdfs:label "Person" .
+            :code a owl:DatatypeProperty ; rdfs:label "code" ; lg:owner :Person ;
+                lg:pattern "\\\\D" .
+
+            :PersonShape a sh:NodeShape ; sh:targetClass :Person ;
+                sh:property [ sh:path :code ; sh:datatype xsd:string ;
+                              sh:pattern "^(\\\\D)$" ] .
+            """;
+
+        OntologyProperty code = entity(importWithExtensionNamespace(ttl).ontology(), "Person")
+            .properties().stream()
+            .filter(property -> property.name().equals("code"))
+            .findFirst()
+            .orElseThrow();
+
+        // Java \D means "not [0-9]"; XPath \D excludes every Unicode decimal digit.
+        assertThat(code.constraints().patterns())
+            .hasSize(2)
+            .contains("\\D")
+            .anyMatch(pattern -> pattern.contains("\\P{Nd}"));
+        assertThat(PropertyConstraintValidator.violation(code, "\u0661")).isPresent();
+        assertThat(PropertyConstraintValidator.violation(code, "a")).isEmpty();
+    }
+
+    private static ImportResult importWithExtensionNamespace(String ttl) {
+        return OntologyRdfImporter.importOntology(
+            ttl,
+            RdfImportOptions.builder()
+                .extensionNamespace("https://example.com/lg#")
+                .build()
+        );
+    }
+
+    private static OntologyEntityType entity(Ontology ontology, String label) {
+        return ontology.entityTypes().stream()
+            .filter(type -> type.label().equals(label))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("Missing entity type: " + label));
+    }
+
+    private static OntologyRelationType relation(Ontology ontology, String label) {
+        return ontology.relationTypes().stream()
+            .filter(type -> type.label().equals(label))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("Missing relation type: " + label));
     }
 }

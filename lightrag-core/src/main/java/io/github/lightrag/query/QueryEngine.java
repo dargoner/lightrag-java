@@ -533,7 +533,47 @@ public final class QueryEngine {
             request.metadataConditions(),
             request.disableUserPromptPrefix(),
             request.relatedChunkNumber(),
-            request.chunkPickMethod()
+            request.chunkPickMethod(),
+            request.temporal()
+        );
+    }
+
+    /**
+     * A temporal filter needs the entity/edge channels, so NAIVE is upgraded to LOCAL. Only the
+     * recall channels change; the caller-visible mode semantics stay the same.
+     */
+    static QueryRequest upgradeTemporalNaive(QueryRequest request) {
+        if (request.mode() != QueryMode.NAIVE || request.temporal().disablesAllFilters()) {
+            return request;
+        }
+        return new QueryRequest(
+            request.query(),
+            QueryMode.LOCAL,
+            request.topK(),
+            request.chunkTopK(),
+            request.maxEntityTokens(),
+            request.maxRelationTokens(),
+            request.maxTotalTokens(),
+            request.maxHop(),
+            request.pathTopK(),
+            request.multiHopEnabled(),
+            request.responseType(),
+            request.enableRerank(),
+            request.onlyNeedContext(),
+            request.onlyNeedPrompt(),
+            request.includeReferences(),
+            request.stream(),
+            request.modelFunc(),
+            request.userPrompt(),
+            request.hlKeywords(),
+            request.llKeywords(),
+            request.conversationHistory(),
+            request.metadataFilters(),
+            request.metadataConditions(),
+            request.disableUserPromptPrefix(),
+            request.relatedChunkNumber(),
+            request.chunkPickMethod(),
+            request.temporal()
         );
     }
 
@@ -551,7 +591,7 @@ public final class QueryEngine {
         var responseModel = selectChatModel(query);
         var keywordExtractionModel = selectKeywordModel(query);
         var keywordStartedAt = System.nanoTime();
-        var resolvedQuery = keywordExtractor.resolve(query, keywordExtractionModel);
+        var resolvedQuery = upgradeTemporalNaive(keywordExtractor.resolve(query, keywordExtractionModel));
         var keywordMs = elapsedMillis(keywordStartedAt);
         var useMultiHop = shouldUseMultiHop(resolvedQuery);
         var strategy = useMultiHop ? multiHopStrategy : strategies.get(resolvedQuery.mode());

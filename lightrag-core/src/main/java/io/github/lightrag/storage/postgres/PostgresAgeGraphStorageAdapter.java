@@ -3,6 +3,7 @@ package io.github.lightrag.storage.postgres;
 import io.github.lightrag.exception.StorageException;
 import io.github.lightrag.storage.GraphStorageAdapter;
 import io.github.lightrag.storage.GraphStore;
+import io.github.lightrag.temporal.RelationProjectionStore;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -24,16 +25,23 @@ public final class PostgresAgeGraphStorageAdapter implements GraphStorageAdapter
     private final DataSource dataSource;
     private final String workspaceId;
     private final PostgresAgeGraphStore graphStore;
+    private final RelationProjectionStore temporalProjectionStore;
 
     public PostgresAgeGraphStorageAdapter(DataSource dataSource, String workspaceId) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
         this.graphStore = new PostgresAgeGraphStore(dataSource, workspaceId);
+        this.temporalProjectionStore = new PostgresAgeTemporalProjectionStore(dataSource, workspaceId);
     }
 
     @Override
     public GraphStore graphStore() {
         return graphStore;
+    }
+
+    @Override
+    public Optional<RelationProjectionStore> relationProjectionStore() {
+        return Optional.of(temporalProjectionStore);
     }
 
     @Override

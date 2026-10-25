@@ -193,6 +193,13 @@ final class PostgresAgeBootstrap {
         if (!presentLabels.contains("DIRECTED")) {
             executeIgnoringAlreadyExists(connection, "SELECT ag_catalog.create_elabel('" + graphName + "', 'DIRECTED')");
         }
+        if (!presentLabels.contains(PostgresAgeTemporalProjectionStore.RELATION_TYPE)) {
+            executeIgnoringAlreadyExists(
+                connection,
+                "SELECT ag_catalog.create_elabel('" + graphName + "', '"
+                    + PostgresAgeTemporalProjectionStore.RELATION_TYPE + "')"
+            );
+        }
         for (var ddl : indexDdl()) {
             executeIgnoringAlreadyExists(connection, ddl);
         }

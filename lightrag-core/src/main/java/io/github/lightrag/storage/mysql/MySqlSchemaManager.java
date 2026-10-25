@@ -54,6 +54,7 @@ public final class MySqlSchemaManager {
                         replayAppliedMigrations(statement, currentVersion.get());
                     }
                     ensureDocumentStatusMetadataColumn(connection, statement);
+                    ensureOutboxUncertainColumn(connection, statement);
                     validateWorkspaceColumns(connection);
                     connection.commit();
                 } catch (RuntimeException exception) {
@@ -99,7 +100,8 @@ public final class MySqlSchemaManager {
             new Migration(1, versionOneStatements()),
             new Migration(2, versionTwoStatements()),
             new Migration(3, versionThreeStatements()),
-            new Migration(4, versionFourStatements())
+            new Migration(4, versionFourStatements()),
+            new Migration(5, versionFiveStatements())
         );
     }
 
@@ -294,6 +296,334 @@ public final class MySqlSchemaManager {
         );
     }
 
+    /**
+     * Bitemporal persistence: assertion layer, document validity, projection outbox and projection
+     * read model. Every table is workspace scoped. Indexes are declared inline so replaying this
+     * migration on an already-upgraded schema is a no-op.
+     */
+    private List<String> versionFiveStatements() {
+        return List.of(
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    assertion_id VARCHAR(64) NOT NULL,
+                    fact_id VARCHAR(64) NOT NULL,
+                    version_no INT NOT NULL,
+                    idempotency_key VARCHAR(128) NOT NULL,
+                    ontology_version VARCHAR(128) NULL,
+                    contract_hash VARCHAR(128) NULL,
+                    relation_type VARCHAR(256) NOT NULL,
+                    directionality VARCHAR(32) NOT NULL,
+                    subject_entity_id VARCHAR(128) NULL,
+                    object_entity_id VARCHAR(128) NULL,
+                    valid_from_ms BIGINT NULL,
+                    valid_to_ms BIGINT NULL,
+                    text_valid_from_ms BIGINT NULL,
+                    text_valid_to_ms BIGINT NULL,
+                    valid_from_text VARCHAR(256) NULL,
+                    valid_to_text VARCHAR(256) NULL,
+                    time_kind VARCHAR(32) NOT NULL,
+                    time_precision VARCHAR(32) NOT NULL,
+                    time_zone VARCHAR(64) NULL,
+                    time_unknown BOOLEAN NOT NULL DEFAULT FALSE,
+                    validity_source VARCHAR(32) NOT NULL DEFAULT 'ASSERTION_ONLY',
+                    source_document_validity_snapshot_json JSON NULL,
+                    document_lifecycle_event_id VARCHAR(64) NULL,
+                    source_provision_id VARCHAR(128) NULL,
+                    provision_unresolved BOOLEAN NOT NULL DEFAULT FALSE,
+                    recorded_at_ms BIGINT NOT NULL,
+                    superseded_at_ms BIGINT NULL,
+                    retracted_at_ms BIGINT NULL,
+                    status VARCHAR(32) NOT NULL,
+                    end_reason VARCHAR(32) NULL,
+                    confidence DOUBLE NOT NULL,
+                    description TEXT NULL,
+                    keywords TEXT NULL,
+                    attributes_json JSON NULL,
+                    source_document_id VARCHAR(128) NULL,
+                    source_revision_id VARCHAR(128) NULL,
+                    source_chunk_id VARCHAR(128) NULL,
+                    projection_state VARCHAR(32) NOT NULL,
+                    projected_edge_id VARCHAR(64) NULL,
+                    projected_at_ms BIGINT NULL,
+                    PRIMARY KEY (workspace_id, assertion_id),
+                    UNIQUE KEY uq_assertion_fact_version (workspace_id, fact_id, version_no),
+                    UNIQUE KEY uq_assertion_idem (workspace_id, idempotency_key),
+                    CONSTRAINT %s CHECK (
+                        valid_from_ms IS NULL OR valid_to_ms IS NULL OR valid_from_ms < valid_to_ms
+                    ),
+                    CONSTRAINT %s CHECK (
+                        end_reason IS NULL
+                        OR end_reason IN ('NATURAL', 'CORRECTION', 'RETRACTION', 'LEGACY_SOURCE_MISSING')
+                    ),
+                    CONSTRAINT %s CHECK (
+                        time_kind <> 'TIMELESS'
+                        OR (valid_from_ms IS NULL AND valid_to_ms IS NULL AND time_unknown = FALSE
+                            AND validity_source = 'ASSERTION_ONLY')
+                    ),
+                    KEY idx_assertion_subject (workspace_id, relation_type, subject_entity_id, valid_from_ms),
+                    KEY idx_assertion_object (workspace_id, relation_type, object_entity_id, valid_from_ms),
+                    KEY idx_assertion_time (workspace_id, status, valid_from_ms, valid_to_ms),
+                    KEY idx_assertion_version (workspace_id, ontology_version),
+                    KEY idx_assertion_document (workspace_id, source_document_id, validity_source),
+                    KEY idx_assertion_fact (workspace_id, fact_id, recorded_at_ms),
+                    KEY idx_assertion_txn (workspace_id, recorded_at_ms, superseded_at_ms, retracted_at_ms),
+                    KEY idx_assertion_provision (workspace_id, source_provision_id),
+                    KEY idx_assertion_edge (workspace_id, projected_edge_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(
+                    config.qualifiedTableName("relation_assertion"),
+                    config.checkConstraintName("relation_assertion", "interval"),
+                    config.checkConstraintName("relation_assertion", "end_reason"),
+                    config.checkConstraintName("relation_assertion", "timeless")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    previous_assertion_id VARCHAR(64) NOT NULL,
+                    next_assertion_id VARCHAR(64) NOT NULL,
+                    linked_at_ms BIGINT NOT NULL,
+                    link_reason VARCHAR(32) NOT NULL,
+                    supersede_op_id VARCHAR(64) NOT NULL,
+                    PRIMARY KEY (workspace_id, previous_assertion_id, next_assertion_id),
+                    KEY idx_supersede_op (workspace_id, supersede_op_id),
+                    KEY idx_supersede_next (workspace_id, next_assertion_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("assertion_supersede_link")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    relation_type VARCHAR(256) NOT NULL,
+                    key_hash VARCHAR(128) NOT NULL,
+                    updated_at_ms BIGINT NOT NULL,
+                    PRIMARY KEY (workspace_id, relation_type, key_hash)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("assertion_cardinality_guard")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    assertion_id VARCHAR(64) NOT NULL,
+                    role VARCHAR(64) NOT NULL,
+                    entity_id VARCHAR(128) NOT NULL,
+                    ordinal INT NOT NULL,
+                    entity_type VARCHAR(128) NULL,
+                    PRIMARY KEY (workspace_id, assertion_id, role, ordinal),
+                    KEY idx_participant_entity (workspace_id, entity_id, role)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("relation_assertion_participant")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    assertion_id VARCHAR(64) NOT NULL,
+                    chunk_id VARCHAR(128) NOT NULL,
+                    document_id VARCHAR(128) NULL,
+                    quote TEXT NULL,
+                    start_offset INT NOT NULL,
+                    end_offset INT NOT NULL,
+                    confidence DOUBLE NULL,
+                    source_file VARCHAR(512) NULL,
+                    PRIMARY KEY (workspace_id, assertion_id, chunk_id, start_offset),
+                    KEY idx_evidence_document (workspace_id, document_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("relation_assertion_evidence")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    from_entity_id VARCHAR(128) NOT NULL,
+                    to_entity_id VARCHAR(128) NOT NULL,
+                    effective_from_ms BIGINT NOT NULL,
+                    recorded_at_ms BIGINT NOT NULL,
+                    revoked_at_ms BIGINT NULL,
+                    revoke_audit_id VARCHAR(64) NULL,
+                    audit_id VARCHAR(64) NULL,
+                    PRIMARY KEY (workspace_id, from_entity_id, effective_from_ms),
+                    KEY idx_alias_resolve (workspace_id, recorded_at_ms, revoked_at_ms),
+                    KEY idx_alias_target (workspace_id, to_entity_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("entity_alias_map")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    version BIGINT NOT NULL,
+                    updated_at_ms BIGINT NOT NULL,
+                    PRIMARY KEY (workspace_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("alias_version")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    document_id VARCHAR(128) NOT NULL,
+                    document_family_id VARCHAR(128) NULL,
+                    topic_key VARCHAR(256) NULL,
+                    document_type VARCHAR(32) NOT NULL,
+                    title VARCHAR(512) NULL,
+                    issuer VARCHAR(256) NULL,
+                    jurisdiction VARCHAR(256) NULL,
+                    document_number VARCHAR(128) NULL,
+                    version_label VARCHAR(64) NULL,
+                    published_at_ms BIGINT NULL,
+                    in_force_windows_json JSON NOT NULL,
+                    first_in_force_ms BIGINT NULL,
+                    last_in_force_ms BIGINT NULL,
+                    current_window_from_ms BIGINT NULL,
+                    current_window_to_ms BIGINT NULL,
+                    time_precision VARCHAR(32) NULL,
+                    time_zone VARCHAR(64) NULL,
+                    validity_unknown BOOLEAN NOT NULL DEFAULT FALSE,
+                    status VARCHAR(32) NOT NULL,
+                    event_high_watermark BIGINT NOT NULL DEFAULT 0,
+                    supersedes_document_id VARCHAR(128) NULL,
+                    superseded_by_document_id VARCHAR(128) NULL,
+                    amends_document_ids_json JSON NULL,
+                    source_chunk_id VARCHAR(128) NULL,
+                    updated_at_ms BIGINT NOT NULL,
+                    PRIMARY KEY (workspace_id, document_id),
+                    KEY idx_document_validity_type (workspace_id, document_type, status),
+                    KEY idx_document_validity_number (workspace_id, document_number),
+                    KEY idx_document_validity_scope (workspace_id, document_family_id, topic_key, document_type),
+                    KEY idx_document_validity_range (workspace_id, document_type, first_in_force_ms, last_in_force_ms),
+                    KEY idx_document_validity_latest (workspace_id, topic_key, document_type, current_window_from_ms)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("document_validity")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    event_id VARCHAR(64) NOT NULL,
+                    document_id VARCHAR(128) NOT NULL,
+                    sequence BIGINT NOT NULL,
+                    event_key VARCHAR(128) NOT NULL,
+                    event_type VARCHAR(32) NOT NULL,
+                    effective_at_ms BIGINT NULL,
+                    effective_to_ms BIGINT NULL,
+                    recorded_at_ms BIGINT NOT NULL,
+                    time_precision VARCHAR(32) NULL,
+                    source_document_id VARCHAR(128) NULL,
+                    target_provision_id VARCHAR(128) NULL,
+                    override_document_window BOOLEAN NOT NULL DEFAULT FALSE,
+                    corrects_event_id VARCHAR(64) NULL,
+                    corrections_json JSON NULL,
+                    reason TEXT NULL,
+                    operator VARCHAR(128) NULL,
+                    validity_unknown BOOLEAN NOT NULL DEFAULT FALSE,
+                    PRIMARY KEY (workspace_id, event_id),
+                    UNIQUE KEY uq_document_event_sequence (workspace_id, document_id, sequence),
+                    UNIQUE KEY uq_document_event_key (workspace_id, document_id, event_key),
+                    CONSTRAINT %s CHECK (
+                        effective_at_ms IS NOT NULL OR event_type = 'PUBLISH'
+                    ),
+                    CONSTRAINT %s CHECK (
+                        effective_to_ms IS NULL OR effective_at_ms IS NULL OR effective_to_ms > effective_at_ms
+                    ),
+                    CONSTRAINT %s CHECK (
+                        override_document_window = FALSE
+                        OR (target_provision_id IS NOT NULL AND event_type <> 'PUBLISH')
+                    ),
+                    KEY idx_document_event_time (workspace_id, document_id, effective_at_ms, sequence),
+                    KEY idx_document_event_recorded (workspace_id, document_id, recorded_at_ms)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(
+                    config.qualifiedTableName("document_lifecycle_event"),
+                    config.checkConstraintName("document_lifecycle_event", "dates"),
+                    config.checkConstraintName("document_lifecycle_event", "range"),
+                    config.checkConstraintName("document_lifecycle_event", "override")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    document_id VARCHAR(128) NOT NULL,
+                    provision_id VARCHAR(128) NOT NULL,
+                    provision_label VARCHAR(512) NULL,
+                    chunk_id VARCHAR(128) NULL,
+                    in_force_windows_json JSON NOT NULL,
+                    first_in_force_ms BIGINT NULL,
+                    last_in_force_ms BIGINT NULL,
+                    time_precision VARCHAR(32) NULL,
+                    time_zone VARCHAR(64) NULL,
+                    validity_unknown BOOLEAN NOT NULL DEFAULT FALSE,
+                    override_document_window BOOLEAN NOT NULL DEFAULT FALSE,
+                    source_event_id VARCHAR(64) NULL,
+                    PRIMARY KEY (workspace_id, document_id, provision_id),
+                    KEY idx_document_provision_range (workspace_id, document_id, first_in_force_ms, last_in_force_ms)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("document_provision_validity")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    event_id VARCHAR(64) NOT NULL,
+                    edge_id VARCHAR(64) NOT NULL,
+                    assertion_id VARCHAR(64) NULL,
+                    fact_id VARCHAR(64) NULL,
+                    event_type VARCHAR(32) NOT NULL,
+                    event_key VARCHAR(128) NOT NULL,
+                    payload_version BIGINT NOT NULL,
+                    source_watermark BIGINT NOT NULL,
+                    projection_version BIGINT NULL,
+                    attempts INT NOT NULL DEFAULT 0,
+                    next_attempt_at BIGINT NULL,
+                    last_error TEXT NULL,
+                    lease_owner VARCHAR(128) NULL,
+                    lease_until BIGINT NULL,
+                    lease_generation BIGINT NOT NULL DEFAULT 0,
+                    tombstone BOOLEAN NOT NULL DEFAULT FALSE,
+                    dead_letter BOOLEAN NOT NULL DEFAULT FALSE,
+                    processed_at BIGINT NULL,
+                    projection_uncertain BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at BIGINT NOT NULL,
+                    PRIMARY KEY (workspace_id, event_id),
+                    UNIQUE KEY uq_outbox_event_key (workspace_id, event_key),
+                    KEY idx_outbox_pending (workspace_id, processed_at, lease_until, next_attempt_at),
+                    KEY idx_outbox_uncertain (workspace_id, projection_uncertain),
+                    KEY idx_outbox_edge (workspace_id, edge_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("relation_projection_outbox")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    edge_id VARCHAR(64) NOT NULL,
+                    relation_type VARCHAR(256) NOT NULL,
+                    directionality VARCHAR(32) NOT NULL,
+                    src_id VARCHAR(128) NOT NULL,
+                    tgt_id VARCHAR(128) NOT NULL,
+                    validity_windows_json JSON NULL,
+                    valid_from_ms BIGINT NULL,
+                    valid_to_ms BIGINT NULL,
+                    primary_time_kind VARCHAR(32) NOT NULL,
+                    time_kinds_json JSON NULL,
+                    time_precision VARCHAR(32) NOT NULL,
+                    time_unknown BOOLEAN NOT NULL DEFAULT FALSE,
+                    status VARCHAR(32) NOT NULL,
+                    assertion_ids_json JSON NULL,
+                    fact_ids_json JSON NULL,
+                    document_scoped BOOLEAN NOT NULL DEFAULT FALSE,
+                    document_ids_json JSON NULL,
+                    ontology_version VARCHAR(128) NULL,
+                    contract_hash VARCHAR(128) NULL,
+                    confidence DOUBLE NOT NULL DEFAULT 0,
+                    attributes_json JSON NULL,
+                    attribute_conflicts_json JSON NULL,
+                    description TEXT NULL,
+                    keywords TEXT NULL,
+                    weight DOUBLE NOT NULL DEFAULT 0,
+                    source_chunk_ids_json JSON NULL,
+                    file_paths_json JSON NULL,
+                    projection_version BIGINT NOT NULL,
+                    source_watermark BIGINT NOT NULL DEFAULT 0,
+                    tombstone BOOLEAN NOT NULL DEFAULT FALSE,
+                    projection_dirty BOOLEAN NOT NULL DEFAULT FALSE,
+                    updated_at_ms BIGINT NOT NULL,
+                    PRIMARY KEY (workspace_id, edge_id),
+                    KEY idx_projection_tombstone (workspace_id, tombstone),
+                    KEY idx_projection_watermark (workspace_id, source_watermark, projection_version)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("relation_edge_projection")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    revision BIGINT NOT NULL DEFAULT 0,
+                    PRIMARY KEY (workspace_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("relation_projection_quarantine_revision"))
+        );
+    }
+
     private void ensureSchemaVersionTable(Statement statement) throws SQLException {
         statement.execute(
             """
@@ -361,7 +691,20 @@ public final class MySqlSchemaManager {
             "document_graph_snapshots",
             "chunk_graph_snapshots",
             "document_graph_journals",
-            "chunk_graph_journals"
+            "chunk_graph_journals",
+            "relation_assertion",
+            "assertion_supersede_link",
+            "assertion_cardinality_guard",
+            "relation_assertion_participant",
+            "relation_assertion_evidence",
+            "entity_alias_map",
+            "alias_version",
+            "document_validity",
+            "document_lifecycle_event",
+            "document_provision_validity",
+            "relation_projection_outbox",
+            "relation_edge_projection",
+            "relation_projection_quarantine_revision"
         )) {
             if (!columnExists(connection, tableName, "workspace_id")) {
                 throw new IllegalStateException("MySQL shared workspace table is missing workspace_id: " + tableName);
@@ -380,6 +723,55 @@ public final class MySqlSchemaManager {
                 ADD COLUMN metadata LONGTEXT NULL
                 """.formatted(config.qualifiedTableName("document_status"))
         );
+    }
+
+    /**
+     * Adds the durable projection obligation marker to outboxes created before it existed. A
+     * single-writer store sets it before its remote write, so a crash before acknowledgement must
+     * leave the edge quarantined after a restart. MySQL has no {@code ADD COLUMN IF NOT EXISTS},
+     * hence the explicit column probe; the index is probed separately because MySQL DDL is not
+     * transactional and a crash between the two statements would otherwise leave the column
+     * forever without its index.
+     */
+    private void ensureOutboxUncertainColumn(Connection connection, Statement statement) throws SQLException {
+        if (!storageTableExists(connection, "relation_projection_outbox")) {
+            return;
+        }
+        if (!columnExists(connection, "relation_projection_outbox", "projection_uncertain")) {
+            statement.execute(
+                """
+                    ALTER TABLE %s
+                    ADD COLUMN projection_uncertain BOOLEAN NOT NULL DEFAULT FALSE
+                    """.formatted(config.qualifiedTableName("relation_projection_outbox"))
+            );
+        }
+        if (!indexExists(connection, "relation_projection_outbox", "idx_outbox_uncertain")) {
+            statement.execute(
+                """
+                    CREATE INDEX idx_outbox_uncertain ON %s (workspace_id, projection_uncertain)
+                    """.formatted(config.qualifiedTableName("relation_projection_outbox"))
+            );
+        }
+    }
+
+    private boolean indexExists(Connection connection, String baseTableName, String indexName)
+        throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            """
+                SELECT 1
+                FROM information_schema.statistics
+                WHERE table_schema = ?
+                  AND table_name = ?
+                  AND index_name = ?
+                """
+        )) {
+            statement.setString(1, currentCatalog(connection));
+            statement.setString(2, config.tableName(baseTableName));
+            statement.setString(3, indexName);
+            try (var resultSet = statement.executeQuery()) {
+                return resultSet.next();
+            }
+        }
     }
 
     private boolean storageTableExists(Connection connection, String baseTableName) throws SQLException {

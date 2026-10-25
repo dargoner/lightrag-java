@@ -1,5 +1,9 @@
 package io.github.lightrag.storage;
 
+import io.github.lightrag.temporal.DocumentValidityStore;
+import io.github.lightrag.temporal.RelationAssertionStore;
+import io.github.lightrag.temporal.RelationProjectionOutbox;
+import io.github.lightrag.temporal.RelationProjectionStore;
 import java.util.Optional;
 
 public interface RelationalStorageAdapter extends AutoCloseable {
@@ -29,6 +33,25 @@ public interface RelationalStorageAdapter extends AutoCloseable {
 
     default DocumentGraphJournalStore documentGraphJournalStore() {
         throw new UnsupportedOperationException("documentGraphJournalStore is not available in this relational adapter");
+    }
+
+    /**
+     * Returns the temporal assertion store when this adapter is backed by a database that implements it.
+     */
+    default Optional<RelationAssertionStore> relationAssertionStore() {
+        return Optional.empty();
+    }
+
+    default Optional<DocumentValidityStore> documentValidityStore() {
+        return Optional.empty();
+    }
+
+    default Optional<RelationProjectionOutbox> relationProjectionOutbox() {
+        return Optional.empty();
+    }
+
+    default Optional<RelationProjectionStore> relationProjectionStore() {
+        return Optional.empty();
     }
 
     SnapshotStore.Snapshot captureSnapshot();
@@ -110,6 +133,22 @@ public interface RelationalStorageAdapter extends AutoCloseable {
         }
 
         default Optional<VectorStore> transactionalVectorStore() {
+            return Optional.empty();
+        }
+
+        default Optional<RelationAssertionStore> relationAssertionStore() {
+            return Optional.empty();
+        }
+
+        default Optional<DocumentValidityStore> documentValidityStore() {
+            return Optional.empty();
+        }
+
+        default Optional<RelationProjectionOutbox> relationProjectionOutbox() {
+            return Optional.empty();
+        }
+
+        default Optional<RelationProjectionStore> relationProjectionStore() {
             return Optional.empty();
         }
     }

@@ -39,6 +39,7 @@ public final class OntologyConformanceValidator implements KgExtractionValidator
     private final ExtractionMode mode;
     private final Set<String> entityTypeIds;
     private final Map<String, OntologyRelationType> relationTypesById;
+    private final Map<String, List<OntologyProperty>> entityPropertiesById;
 
     public OntologyConformanceValidator(Ontology ontology) {
         this(ontology, ignored -> {}, false, ExtractionMode.STRICT);
@@ -75,6 +76,12 @@ public final class OntologyConformanceValidator implements KgExtractionValidator
                 rel -> rel,
                 (first, second) -> first
             ));
+        this.entityPropertiesById = ontology.entityTypes().stream()
+            .collect(Collectors.toUnmodifiableMap(
+                OntologyEntityType::identityId,
+                OntologyEntityType::properties,
+                (first, second) -> first
+            ));
     }
 
     @Override
@@ -101,6 +108,18 @@ public final class OntologyConformanceValidator implements KgExtractionValidator
         var droppedEntityNames = new HashSet<String>();
         for (ExtractedEntity entity : extracted.entities()) {
             if (isKnownEntityType(entity.type())) {
+                if (hasMissingRequired(entity.type(), entity.attributes())) {
+                    unmatchedConsumer.accept(new UnmatchedLabel(
+                        UnmatchedLabel.Kind.ENTITY,
+                        entity.type(),
+                        chunkId,
+                        UnmatchedLabel.Reason.ATTRIBUTE_CONSTRAINT_VIOLATION
+                    ));
+                    if (mode == ExtractionMode.STRICT) {
+                        droppedEntityNames.add(entity.name());
+                        continue;
+                    }
+                }
                 validEntities.add(entity);
                 continue;
             }
@@ -256,7 +275,51 @@ public final class OntologyConformanceValidator implements KgExtractionValidator
             }
         }
 
+        if (matchedTypeIds.size() == 1) {
+            OntologyRelationType matchedType = relationTypesById.get(
+                matchedTypeIds.iterator().next());
+            if (matchedType != null
+                && hasMissingRequired(matchedType.properties(), relation.attributes())) {
+                unmatchedConsumer.accept(new UnmatchedLabel(
+                    UnmatchedLabel.Kind.RELATION,
+                    relation.keywords(),
+                    chunkId,
+                    UnmatchedLabel.Reason.ATTRIBUTE_CONSTRAINT_VIOLATION
+                ));
+                if (mode == ExtractionMode.STRICT) {
+                    return RelationValidation.invalid();
+                }
+            }
+        }
+
         return RelationValidation.valid();
+    }
+
+    private boolean hasMissingRequired(String entityType, Map<String, Object> attributes) {
+        String normalized = Identity.normalizeWhitespace(entityType);
+        if (normalized == null) {
+            return false;
+        }
+        return hasMissingRequired(
+            entityPropertiesById.get(Identity.identityId(normalized)), attributes);
+    }
+
+    private static boolean hasMissingRequired(
+        List<OntologyProperty> properties,
+        Map<String, Object> attributes
+    ) {
+        if (properties == null || properties.isEmpty()) {
+            return false;
+        }
+        Map<String, Object> values = attributes == null ? Map.of() : attributes;
+        for (OntologyProperty property : properties) {
+            if (property.constraints() != null
+                && property.constraints().required()
+                && !values.containsKey(property.identityId())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static List<String> parseKeywords(String keywords) {

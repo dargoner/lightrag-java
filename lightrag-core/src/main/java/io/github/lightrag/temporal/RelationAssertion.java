@@ -211,6 +211,7 @@ public record RelationAssertion(
         return participants.stream().filter(AssertionParticipant::isObject).findFirst().orElseThrow();
     }
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
     public boolean isAuditOnly() {
         return status != AssertionStatus.ACTIVE;
     }

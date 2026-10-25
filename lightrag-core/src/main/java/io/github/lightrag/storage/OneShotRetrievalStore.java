@@ -1,5 +1,8 @@
 package io.github.lightrag.storage;
 
+import io.github.lightrag.temporal.TemporalDiagnostics;
+import io.github.lightrag.temporal.TemporalQuerySpec;
+import io.github.lightrag.temporal.TemporalValidationException;
 import io.github.lightrag.types.ScoredChunk;
 import io.github.lightrag.types.ScoredEntity;
 import io.github.lightrag.types.ScoredRelation;
@@ -24,11 +27,64 @@ public interface OneShotRetrievalStore {
         return false;
     }
 
+    /**
+     * Whether the shortcut paths below honor a temporal filter. Stores that answer {@code true}
+     * must override the spec-taking overloads; the defaults reject an active spec loudly instead
+     * of returning unfiltered results.
+     */
+    default boolean supportsTemporalRetrieval() {
+        return false;
+    }
+
     LocalRetrievalResult retrieveLocal(List<VectorStore.VectorMatch> entityMatches);
 
     GlobalRetrievalResult retrieveGlobal(List<VectorStore.VectorMatch> relationMatches);
 
     DirectChunkRetrievalResult retrieveChunks(List<VectorStore.VectorMatch> chunkMatches);
+
+    default LocalRetrievalResult retrieveLocal(
+        List<VectorStore.VectorMatch> entityMatches,
+        TemporalQuerySpec spec
+    ) {
+        requireTemporalSupport(spec);
+        return retrieveLocal(entityMatches);
+    }
+
+    default GlobalRetrievalResult retrieveGlobal(
+        List<VectorStore.VectorMatch> relationMatches,
+        TemporalQuerySpec spec
+    ) {
+        requireTemporalSupport(spec);
+        return retrieveGlobal(relationMatches);
+    }
+
+    default DirectChunkRetrievalResult retrieveChunks(
+        List<VectorStore.VectorMatch> chunkMatches,
+        TemporalQuerySpec spec
+    ) {
+        requireTemporalSupport(spec);
+        return retrieveChunks(chunkMatches);
+    }
+
+    default MixRetrievalResult retrieveMix(
+        List<VectorStore.VectorMatch> entityMatches,
+        List<VectorStore.VectorMatch> relationMatches,
+        List<VectorStore.VectorMatch> chunkMatches,
+        TemporalQuerySpec spec
+    ) {
+        requireTemporalSupport(spec);
+        return retrieveMix(entityMatches, relationMatches, chunkMatches);
+    }
+
+    private static void requireTemporalSupport(TemporalQuerySpec spec) {
+        if (spec == null || spec.disablesAllFilters()) {
+            return;
+        }
+        throw new TemporalValidationException(
+            TemporalDiagnostics.TEMPORAL_UNSUPPORTED,
+            "OneShot shortcut retrieval cannot honor a temporal filter; disable the shortcut and use the temporal graph view"
+        );
+    }
 
     default MixRetrievalResult retrieveMix(
         List<VectorStore.VectorMatch> entityMatches,

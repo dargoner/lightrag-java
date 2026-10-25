@@ -7,6 +7,9 @@ import io.github.lightrag.storage.ChunkStore;
 import io.github.lightrag.storage.GraphStore;
 import io.github.lightrag.storage.OneShotRetrievalStore;
 import io.github.lightrag.storage.StorageProvider;
+import io.github.lightrag.temporal.Direction;
+import io.github.lightrag.temporal.TemporalGraphView;
+import io.github.lightrag.temporal.TemporalQuerySpec;
 import io.github.lightrag.text.QueryLogSignatures;
 import io.github.lightrag.types.Chunk;
 import io.github.lightrag.types.Entity;
@@ -35,6 +38,7 @@ public final class LocalQueryStrategy implements QueryStrategy {
     private final ContextAssembler contextAssembler;
     private final ParentChunkExpander parentChunkExpander;
     private final QueryBudgeting budgeting;
+    private final String workspaceId;
 
     public LocalQueryStrategy(
         EmbeddingModel embeddingModel,
@@ -42,11 +46,22 @@ public final class LocalQueryStrategy implements QueryStrategy {
         ContextAssembler contextAssembler,
         TokenCounter tokenCounter
     ) {
+        this(embeddingModel, storageProvider, contextAssembler, tokenCounter, null);
+    }
+
+    public LocalQueryStrategy(
+        EmbeddingModel embeddingModel,
+        StorageProvider storageProvider,
+        ContextAssembler contextAssembler,
+        TokenCounter tokenCounter,
+        String workspaceId
+    ) {
         this.embeddingModel = Objects.requireNonNull(embeddingModel, "embeddingModel");
         this.storageProvider = Objects.requireNonNull(storageProvider, "storageProvider");
         this.contextAssembler = Objects.requireNonNull(contextAssembler, "contextAssembler");
         this.parentChunkExpander = new ParentChunkExpander(storageProvider.chunkStore());
         this.budgeting = new QueryBudgeting(tokenCounter);
+        this.workspaceId = workspaceId == null || workspaceId.isBlank() ? null : workspaceId.strip();
     }
 
     @Override
@@ -80,20 +95,25 @@ public final class LocalQueryStrategy implements QueryStrategy {
         var vectorSearchMs = elapsedMillis(vectorSearchStartedAt);
 
         var graphStartedAt = System.nanoTime();
-        var retrieval = retrieveLocal(entityMatches, entityScores, relationScores);
+        var retrieval = retrieveLocal(query, entityMatches, entityScores, relationScores);
         var matchedEntities = retrieval.result().entities();
         var matchedRelations = retrieval.result().relations();
         var limitedEntities = budgeting.limitEntities(matchedEntities, query.maxEntityTokens());
         var limitedRelations = budgeting.limitRelations(matchedRelations, query.maxRelationTokens());
         var graphMs = elapsedMillis(graphStartedAt);
         var chunkStartedAt = System.nanoTime();
-        var matchedChunks = QueryMetadataFilterSupport.expandAndFilter(
-            metadataPlan,
-            retrieval.result().chunks().isEmpty()
-                ? selectKgChunks(limitedEntities, limitedRelations, query, queryVector)
-                : retainChunks(retrieval.result().chunks(), limitedEntities, limitedRelations),
-            parentChunkExpander,
-            query.chunkTopK()
+        var matchedChunks = TemporalQuerySupport.filterChunksByDocumentValidity(
+            storageProvider,
+            workspaceId,
+            query.temporal(),
+            QueryMetadataFilterSupport.expandAndFilter(
+                metadataPlan,
+                retrieval.result().chunks().isEmpty()
+                    ? selectKgChunks(limitedEntities, limitedRelations, query, queryVector)
+                    : retainChunks(retrieval.result().chunks(), limitedEntities, limitedRelations),
+                parentChunkExpander,
+                query.chunkTopK()
+            )
         );
         var chunkMs = elapsedMillis(chunkStartedAt);
 
@@ -135,12 +155,23 @@ public final class LocalQueryStrategy implements QueryStrategy {
     }
 
     private LocalRetrieval retrieveLocal(
+        QueryRequest query,
         List<io.github.lightrag.storage.VectorStore.VectorMatch> entityMatches,
         LinkedHashMap<String, Double> entityScores,
         LinkedHashMap<String, Double> relationScores
     ) {
+        var temporal = query.temporal();
+        var temporalActive = !temporal.disablesAllFilters();
         if (storageProvider instanceof OneShotRetrievalStore oneShotRetrievalStore) {
-            return new LocalRetrieval(oneShotRetrievalStore.retrieveLocal(entityMatches), true);
+            if (!temporalActive) {
+                return new LocalRetrieval(oneShotRetrievalStore.retrieveLocal(entityMatches), true);
+            }
+            if (oneShotRetrievalStore.supportsTemporalRetrieval()) {
+                return new LocalRetrieval(oneShotRetrievalStore.retrieveLocal(entityMatches, temporal), true);
+            }
+        }
+        if (temporalActive) {
+            return new LocalRetrieval(retrieveTemporalLocal(query, temporal, entityScores, relationScores), false);
         }
 
         var endpointsByEntityId = storageProvider.graphStore()
@@ -163,6 +194,70 @@ public final class LocalQueryStrategy implements QueryStrategy {
             .toList();
         var matchedRelations = rankRelationsByDegreeThenWeight(scoredRelations);
         return new LocalRetrieval(new OneShotRetrievalStore.LocalRetrievalResult(matchedEntities, matchedRelations, List.of()), false);
+    }
+
+    /**
+     * Temporal local retrieval: adjacency, degrees and edge membership all come from the temporal
+     * view. Graph records supply descriptions and chunks; an edge that only exists in the
+     * assertion layer is emitted from the view with its assertion ids so callers can trace it.
+     */
+    private OneShotRetrievalStore.LocalRetrievalResult retrieveTemporalLocal(
+        QueryRequest query,
+        TemporalQuerySpec spec,
+        LinkedHashMap<String, Double> entityScores,
+        LinkedHashMap<String, Double> relationScores
+    ) {
+        var workspace = TemporalQuerySupport.requireWorkspace(workspaceId, "local query");
+        var view = TemporalQuerySupport.graphView(storageProvider, workspace, "local query");
+        var edgesById = new LinkedHashMap<String, TemporalGraphView.EdgeTemporalView>();
+        var adjacencyLimit = Math.max(query.topK(), 1);
+        for (var entityId : List.copyOf(entityScores.keySet())) {
+            var page = view.neighbors(workspace, entityId, Direction.BOTH, null, spec, adjacencyLimit, null);
+            var seedScore = entityScores.getOrDefault(entityId, 0.0d);
+            for (var edge : page.edges()) {
+                edgesById.putIfAbsent(edge.edgeId(), edge);
+                relationScores.merge(edge.edgeId(), seedScore, Math::max);
+                entityScores.merge(edge.srcId(), seedScore, Math::max);
+                entityScores.merge(edge.tgtId(), seedScore, Math::max);
+            }
+        }
+
+        var matchedEntities = storageProvider.graphStore().loadEntities(List.copyOf(entityScores.keySet())).stream()
+            .map(entity -> new ScoredEntity(entity.id(), toEntity(entity), entityScores.getOrDefault(entity.id(), 0.0d)))
+            .sorted(scoreOrder(ScoredEntity::score, ScoredEntity::entityId))
+            .toList();
+        var edgeIds = List.copyOf(edgesById.keySet());
+        var recordsById = storageProvider.graphStore().loadRelations(edgeIds).stream()
+            .collect(java.util.stream.Collectors.toMap(GraphStore.RelationRecord::id, record -> record, (left, right) -> left));
+        var scoredRelations = edgesById.values().stream()
+            .map(edge -> new ScoredRelation(
+                edge.edgeId(),
+                recordsById.containsKey(edge.edgeId())
+                    ? toRelation(recordsById.get(edge.edgeId()))
+                    : toTemporalRelation(edge),
+                relationScores.getOrDefault(edge.edgeId(), 0.0d)
+            ))
+            .toList();
+        var matchedRelations = rankRelationsByTemporalDegree(scoredRelations, view, workspace, spec);
+        return new OneShotRetrievalStore.LocalRetrievalResult(matchedEntities, matchedRelations, List.of());
+    }
+
+    private static Relation toTemporalRelation(TemporalGraphView.EdgeTemporalView edge) {
+        return new Relation(
+            edge.edgeId(),
+            edge.srcId(),
+            edge.tgtId(),
+            edge.relationType(),
+            "",
+            edge.weight(),
+            "",
+            "",
+            Map.of(
+                "temporal.relationType", edge.relationType(),
+                "temporal.status", edge.status().name(),
+                "temporal.assertionIds", edge.assertionIds()
+            )
+        );
     }
 
     /**
@@ -193,6 +288,35 @@ public final class LocalQueryStrategy implements QueryStrategy {
     }
 
     private record LocalRetrieval(OneShotRetrievalStore.LocalRetrievalResult result, boolean oneShotUsed) {
+    }
+
+    private List<ScoredRelation> rankRelationsByTemporalDegree(
+        List<ScoredRelation> relations,
+        TemporalGraphView view,
+        String workspace,
+        TemporalQuerySpec spec
+    ) {
+        if (relations.isEmpty()) {
+            return List.of();
+        }
+        var endpointIds = relations.stream()
+            .flatMap(relation -> Stream.of(relation.relation().srcId(), relation.relation().tgtId()))
+            .distinct()
+            .toList();
+        var endpointDegrees = new LinkedHashMap<String, Long>();
+        for (var endpointId : endpointIds) {
+            endpointDegrees.put(endpointId, view.degree(workspace, endpointId, Direction.BOTH, spec));
+        }
+        return relations.stream()
+            .sorted(Comparator
+                .<ScoredRelation>comparingLong(relation ->
+                    endpointDegrees.getOrDefault(relation.relation().srcId(), 0L)
+                        + endpointDegrees.getOrDefault(relation.relation().tgtId(), 0L))
+                .reversed()
+                .thenComparing(Comparator.comparingDouble(
+                    (ScoredRelation relation) -> relation.relation().weight()).reversed())
+                .thenComparing(ScoredRelation::relationId))
+            .toList();
     }
 
     private static List<ScoredChunk> retainChunks(

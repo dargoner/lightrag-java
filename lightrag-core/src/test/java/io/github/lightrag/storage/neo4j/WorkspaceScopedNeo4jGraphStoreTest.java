@@ -30,8 +30,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -53,6 +56,115 @@ class WorkspaceScopedNeo4jGraphStoreTest {
                 tx.run("MATCH (node) DETACH DELETE node");
                 return null;
             });
+        }
+    }
+
+    @Test
+    void bootstrapConsolidatesDuplicateQuarantineRevisionsBeforeAddingTheUniqueConstraint() {
+        try (var driver = GraphDatabase.driver(
+            NEO4J.getBoltUrl(),
+            AuthTokens.basic("neo4j", NEO4J.getAdminPassword())
+        );
+             var session = driver.session(SessionConfig.forDatabase("neo4j"))) {
+            session.run("DROP CONSTRAINT neo4j_temporal_quarantine_revision_workspace IF EXISTS")
+                .consume();
+            session.run("CREATE (:" + CypherTemporalProjectionStore.QUARANTINE_REVISION_LABEL
+                + " {workspaceId: 'alpha', revision: 3})").consume();
+            session.run("CREATE (:" + CypherTemporalProjectionStore.QUARANTINE_REVISION_LABEL
+                + " {workspaceId: 'alpha', revision: 7})").consume();
+        }
+
+        try (var store = newStore("alpha")) {
+            assertThat(store.loadEntity("missing")).isEmpty();
+        }
+
+        try (var driver = GraphDatabase.driver(
+            NEO4J.getBoltUrl(),
+            AuthTokens.basic("neo4j", NEO4J.getAdminPassword())
+        );
+             var session = driver.session(SessionConfig.forDatabase("neo4j"))) {
+            var revisions = session.run(
+                "MATCH (state:" + CypherTemporalProjectionStore.QUARANTINE_REVISION_LABEL
+                    + " {workspaceId: 'alpha'}) RETURN state.revision AS revision"
+            ).list(record -> record.get("revision").asLong());
+            assertThat(revisions).containsExactly(7L);
+            var constraints = session.run("SHOW CONSTRAINTS")
+                .list(record -> record.get("name").asString());
+            assertThat(constraints).contains("neo4j_temporal_quarantine_revision_workspace");
+        }
+    }
+
+    @Test
+    void bootstrapDoesNotRollBackARevisionBumpedByAnotherInstanceDuringConsolidation()
+        throws Exception {
+        try (var driver = GraphDatabase.driver(
+            NEO4J.getBoltUrl(),
+            AuthTokens.basic("neo4j", NEO4J.getAdminPassword())
+        );
+             var session = driver.session(SessionConfig.forDatabase("neo4j"))) {
+            session.run("DROP CONSTRAINT neo4j_temporal_quarantine_revision_workspace IF EXISTS")
+                .consume();
+            session.run("CREATE (:" + CypherTemporalProjectionStore.QUARANTINE_REVISION_LABEL
+                + " {workspaceId: 'alpha', revision: 3})").consume();
+            session.run("CREATE (:" + CypherTemporalProjectionStore.QUARANTINE_REVISION_LABEL
+                + " {workspaceId: 'alpha', revision: 7})").consume();
+        }
+
+        var bumped = new CountDownLatch(1);
+        var released = new CountDownLatch(1);
+        var writerFailure = new AtomicReference<Throwable>();
+        var writer = new Thread(() -> {
+            try (var driver = GraphDatabase.driver(
+                NEO4J.getBoltUrl(),
+                AuthTokens.basic("neo4j", NEO4J.getAdminPassword())
+            );
+                 var session = driver.session(SessionConfig.forDatabase("neo4j"))) {
+                var transaction = session.beginTransaction();
+                transaction.run(
+                    "MATCH (state:" + CypherTemporalProjectionStore.QUARANTINE_REVISION_LABEL
+                        + " {workspaceId: 'alpha'}) SET state.revision = state.revision + 2"
+                ).consume();
+                bumped.countDown();
+                if (!released.await(30, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("test did not release the concurrent writer");
+                }
+                transaction.commit();
+            } catch (Throwable throwable) {
+                writerFailure.set(throwable);
+            }
+        });
+        writer.start();
+        assertThat(bumped.await(30, TimeUnit.SECONDS)).isTrue();
+
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var bootstrap = executor.submit(() -> {
+                try (var store = newStore("alpha")) {
+                    assertThat(store.loadEntity("missing")).isEmpty();
+                }
+                return null;
+            });
+            // Give the consolidation time to reach its write before the concurrent bump commits.
+            Thread.sleep(5000);
+            released.countDown();
+            bootstrap.get(60, TimeUnit.SECONDS);
+        } finally {
+            released.countDown();
+            executor.shutdownNow();
+            writer.join(TimeUnit.SECONDS.toMillis(30));
+        }
+        assertThat(writerFailure.get()).isNull();
+
+        try (var driver = GraphDatabase.driver(
+            NEO4J.getBoltUrl(),
+            AuthTokens.basic("neo4j", NEO4J.getAdminPassword())
+        );
+             var session = driver.session(SessionConfig.forDatabase("neo4j"))) {
+            var revisions = session.run(
+                "MATCH (state:" + CypherTemporalProjectionStore.QUARANTINE_REVISION_LABEL
+                    + " {workspaceId: 'alpha'}) RETURN state.revision AS revision"
+            ).list(record -> record.get("revision").asLong());
+            assertThat(revisions).containsExactly(9L);
         }
     }
 

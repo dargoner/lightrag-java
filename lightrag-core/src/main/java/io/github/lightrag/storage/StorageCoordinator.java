@@ -1,5 +1,16 @@
 package io.github.lightrag.storage;
 
+import io.github.lightrag.temporal.DocumentValidityStore;
+import io.github.lightrag.temporal.RelationAssertionStore;
+import io.github.lightrag.temporal.RelationProjectionOutbox;
+import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.TemporalDiagnostics;
+import io.github.lightrag.temporal.StoreBackedTemporalStateStore;
+import io.github.lightrag.temporal.TemporalGraphView;
+import io.github.lightrag.temporal.TemporalStateStore;
+import io.github.lightrag.temporal.TemporalValidationException;
+import io.github.lightrag.temporal.assertion.AssertionLinkStore;
+import io.github.lightrag.temporal.projection.DefaultTemporalGraphView;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -90,6 +101,82 @@ public final class StorageCoordinator implements AtomicStorageProvider, AutoClos
     @Override
     public DocumentGraphJournalStore documentGraphJournalStore() {
         return relationalAdapter.documentGraphJournalStore();
+    }
+
+    @Override
+    public TemporalGraphView temporalGraphView(String workspaceId) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        var projectionStore = projectionStore("temporalGraphView");
+        var assertionStore = relationalAdapter.relationAssertionStore()
+            .orElseThrow(() -> unsupported("temporalGraphView"));
+        var validityStore = relationalAdapter.documentValidityStore().orElse(null);
+        return new DefaultTemporalGraphView(
+            projectionStore,
+            assertionStore,
+            validityStore,
+            java.time.Instant::now,
+            null,
+            relationalAdapter.relationProjectionOutbox().orElse(null)
+        );
+    }
+
+    @Override
+    public RelationAssertionStore relationAssertionStore() {
+        return relationalAdapter.relationAssertionStore()
+            .orElseThrow(() -> unsupported("relationAssertionStore"));
+    }
+
+    @Override
+    public DocumentValidityStore documentValidityStore() {
+        return relationalAdapter.documentValidityStore()
+            .orElseThrow(() -> unsupported("documentValidityStore"));
+    }
+
+    @Override
+    public RelationProjectionOutbox relationProjectionOutbox() {
+        return relationalAdapter.relationProjectionOutbox()
+            .orElseThrow(() -> unsupported("relationProjectionOutbox"));
+    }
+
+    @Override
+    public RelationProjectionStore relationProjectionStore() {
+        return projectionStore("relationProjectionStore");
+    }
+
+    @Override
+    public TemporalStateStore temporalStateStore() {
+        var assertions = relationAssertionStore();
+        if (!(assertions instanceof AssertionLinkStore links)) {
+            throw new TemporalValidationException(
+                TemporalDiagnostics.TEMPORAL_UNSUPPORTED,
+                "assertion store does not expose supersede links for snapshot capture"
+            );
+        }
+        return new StoreBackedTemporalStateStore(
+            assertions,
+            links,
+            documentValidityStore(),
+            projectionStore("temporalStateStore"),
+            relationProjectionOutbox()
+        );
+    }
+
+    /**
+     * Graph projections win when the graph backend can fence them; otherwise the relational table
+     * remains the reference store. A graph-only backend that supports neither is not silently
+     * downgraded to an untimed graph.
+     */
+    private RelationProjectionStore projectionStore(String operation) {
+        return graphAdapter.relationProjectionStore()
+            .or(() -> relationalAdapter.relationProjectionStore())
+            .orElseThrow(() -> unsupported(operation));
+    }
+
+    private static TemporalValidationException unsupported(String store) {
+        return new TemporalValidationException(
+            TemporalDiagnostics.TEMPORAL_UNSUPPORTED,
+            store + " is not supported by the relational adapter"
+        );
     }
 
     @Override

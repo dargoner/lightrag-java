@@ -19,9 +19,11 @@ import io.github.lightrag.temporal.FactIdentity;
 import io.github.lightrag.temporal.RecallGuarantee;
 import io.github.lightrag.temporal.RelationAssertion;
 import io.github.lightrag.temporal.RelationAssertionStore;
+import io.github.lightrag.temporal.TemporalDiagnostics;
 import io.github.lightrag.temporal.TemporalIntervals;
 import io.github.lightrag.temporal.TemporalProfile;
 import io.github.lightrag.temporal.TemporalQuerySpec;
+import io.github.lightrag.temporal.TemporalValidationException;
 import io.github.lightrag.temporal.TimeInterval;
 import io.github.lightrag.temporal.TimeKind;
 import io.github.lightrag.temporal.TimeUnknownPolicy;
@@ -60,6 +62,37 @@ public final class TemporalQueryEngine {
     }
 
     public TemporalQueryResult execute(
+        String workspaceId,
+        TemporalQuerySpec spec,
+        Instant queryStartedAt,
+        Map<String, TemporalProfile> profiles,
+        Function<String, String> aliasResolver
+    ) {
+        return run(workspaceId, spec, queryStartedAt, profiles, aliasResolver);
+    }
+
+    /**
+     * Selects the alias snapshot at {@code knownAsOf ?? queryStartedAt}. The provider is the only
+     * supported way to reproduce pre-merge identity: a fixed resolver cannot answer two different
+     * transaction times from one query engine.
+     */
+    public TemporalQueryResult executeWithAliasSnapshots(
+        String workspaceId,
+        TemporalQuerySpec spec,
+        Instant queryStartedAt,
+        Map<String, TemporalProfile> profiles,
+        AliasSnapshotProvider aliasSnapshots
+    ) {
+        Objects.requireNonNull(queryStartedAt, "queryStartedAt");
+        Instant knownAsOf = (spec == null ? TemporalQuerySpec.none() : spec)
+            .effectiveKnownAsOf(queryStartedAt);
+        Function<String, String> resolver = aliasSnapshots == null
+            ? Function.identity()
+            : aliasSnapshots.at(knownAsOf);
+        return run(workspaceId, spec, queryStartedAt, profiles, resolver);
+    }
+
+    private TemporalQueryResult run(
         String workspaceId,
         TemporalQuerySpec spec,
         Instant queryStartedAt,
@@ -214,7 +247,12 @@ public final class TemporalQueryEngine {
                     assertion.participants(),
                     aliases
                 );
-            } catch (RuntimeException exception) {
+            } catch (TemporalValidationException exception) {
+                // A structurally invalid assertion cannot form a group; alias-cycle detection is a
+                // different failure and must not be masked by falling back to the source factId.
+                if (TemporalDiagnostics.TEMPORAL_ALIAS_CYCLE.equals(exception.code())) {
+                    throw exception;
+                }
                 groupId = assertion.factId();
             }
             grouped.computeIfAbsent(groupId, key -> new ArrayList<>()).add(assertion);

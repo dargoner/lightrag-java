@@ -1,0 +1,499 @@
+{
+  "schemaVersion": 1,
+  "workspace": "kb-temporal-eval",
+  "description": "Stepwise housing-fund withdrawal policy corpus: 2023/2024/2025 annual policies, a 2025 supplement repeating the 2025 rule, a policy published in 2025 but effective in 2026, a 2026 regional tie, a retroactive assertion correction, a retraction, an assertion-only statement whose source document was repealed, an unknown-time fact, a document with unknown validity, and a deliberate one-to-one cardinality conflict.",
+  "now": "2026-10-24T00:00:00Z",
+  "family": "family.hf.withdrawal",
+  "topic": "housing-fund.withdrawal",
+  "documents": [
+    {
+      "id": "doc-hf-2023",
+      "title": "Changzhou housing fund withdrawal policy (2023)",
+      "number": "CZJJ-2023-1",
+      "publishedAt": "2022-12-20T00:00:00Z",
+      "events": [
+        {"id": "evt-pub-2023", "type": "PUBLISH", "effectiveAt": "2023-01-01T00:00:00Z", "recordedAt": "2022-12-20T00:00:00Z"},
+        {"id": "evt-repeal-2023", "type": "REPEAL", "effectiveAt": "2024-01-01T00:00:00Z", "recordedAt": "2024-01-02T00:00:00Z"}
+      ]
+    },
+    {
+      "id": "doc-hf-2024",
+      "title": "Changzhou housing fund withdrawal policy (2024)",
+      "number": "CZJJ-2024-1",
+      "publishedAt": "2023-12-20T00:00:00Z",
+      "events": [
+        {"id": "evt-pub-2024", "type": "PUBLISH", "effectiveAt": "2024-01-01T00:00:00Z", "recordedAt": "2023-12-20T00:00:00Z"},
+        {"id": "evt-repeal-2024", "type": "REPEAL", "effectiveAt": "2025-01-01T00:00:00Z", "recordedAt": "2025-01-02T00:00:00Z"}
+      ]
+    },
+    {
+      "id": "doc-hf-2025",
+      "title": "Changzhou housing fund withdrawal policy (2025)",
+      "number": "CZJJ-2025-1",
+      "publishedAt": "2024-12-20T00:00:00Z",
+      "events": [
+        {"id": "evt-pub-2025", "type": "PUBLISH", "effectiveAt": "2025-01-01T00:00:00Z", "recordedAt": "2024-12-20T00:00:00Z"},
+        {"id": "evt-suspend-2025", "type": "SUSPEND", "effectiveAt": "2025-07-01T00:00:00Z", "recordedAt": "2025-06-25T00:00:00Z"},
+        {"id": "evt-resume-2025", "type": "RESUME", "effectiveAt": "2025-10-01T00:00:00Z", "recordedAt": "2025-09-25T00:00:00Z"},
+        {"id": "evt-repeal-2025", "type": "REPEAL", "effectiveAt": "2026-01-01T00:00:00Z", "recordedAt": "2026-01-02T00:00:00Z"}
+      ]
+    },
+    {
+      "id": "doc-hf-2025-supplement",
+      "title": "Changzhou housing fund withdrawal policy implementation note (2025)",
+      "number": "CZJJ-2025-2",
+      "publishedAt": "2025-05-20T00:00:00Z",
+      "events": [
+        {"id": "evt-pub-2025-supplement", "type": "PUBLISH", "effectiveAt": "2025-06-01T00:00:00Z", "recordedAt": "2025-05-20T00:00:00Z"},
+        {"id": "evt-repeal-2025-supplement", "type": "REPEAL", "effectiveAt": "2026-01-01T00:00:00Z", "recordedAt": "2026-01-02T00:00:00Z"}
+      ]
+    },
+    {
+      "id": "doc-hf-2026",
+      "title": "Changzhou housing fund withdrawal policy (2026)",
+      "number": "CZJJ-2026-1",
+      "publishedAt": "2025-12-20T00:00:00Z",
+      "events": [
+        {"id": "evt-pub-2026", "type": "PUBLISH", "effectiveAt": "2026-01-01T00:00:00Z", "recordedAt": "2025-12-20T00:00:00Z"}
+      ]
+    },
+    {
+      "id": "doc-hf-2026-changzhou",
+      "title": "Changzhou local supplement (2026)",
+      "number": "CZJJ-2026-CZ",
+      "publishedAt": "2026-05-20T00:00:00Z",
+      "jurisdiction": "Changzhou",
+      "events": [
+        {"id": "evt-pub-2026-changzhou", "type": "PUBLISH", "effectiveAt": "2026-06-01T00:00:00Z", "recordedAt": "2026-05-20T00:00:00Z"}
+      ]
+    },
+    {
+      "id": "doc-hf-2026-shanghai",
+      "title": "Shanghai local supplement (2026)",
+      "number": "CZJJ-2026-SH",
+      "publishedAt": "2026-05-22T00:00:00Z",
+      "jurisdiction": "Shanghai",
+      "events": [
+        {"id": "evt-pub-2026-shanghai", "type": "PUBLISH", "effectiveAt": "2026-06-01T00:00:00Z", "recordedAt": "2026-05-22T00:00:00Z"}
+      ]
+    },
+    {
+      "id": "doc-hf-unknown",
+      "title": "Housing fund withdrawal guidance with unknown effective date",
+      "number": "CZJJ-UNKNOWN",
+      "publishedAt": null,
+      "validityDeterminableExpected": false,
+      "events": [
+        {"id": "evt-pub-unknown", "type": "PUBLISH", "effectiveAt": null, "recordedAt": "2025-05-01T00:00:00Z", "validityUnknown": true}
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "id": "assert-hf-2023",
+      "relationType": "may_withdraw_for_home_purchase",
+      "subject": "person:employee-czgjj",
+      "object": "purpose:home-purchase",
+      "validFrom": "2023-01-01T00:00:00Z",
+      "validTo": "2024-01-01T00:00:00Z",
+      "recordedAt": "2023-01-05T00:00:00Z",
+      "sourceDocumentId": "doc-hf-2023",
+      "attributes": {"amount": 600000, "currency": "CNY"}
+    },
+    {
+      "id": "assert-hf-2024",
+      "relationType": "may_withdraw_for_home_purchase",
+      "subject": "person:employee-czgjj",
+      "object": "purpose:home-purchase",
+      "validFrom": "2024-01-01T00:00:00Z",
+      "validTo": "2025-01-01T00:00:00Z",
+      "recordedAt": "2024-01-05T00:00:00Z",
+      "sourceDocumentId": "doc-hf-2024",
+      "attributes": {"amount": 800000, "currency": "CNY"}
+    },
+    {
+      "id": "assert-hf-2025",
+      "relationType": "may_withdraw_for_home_purchase",
+      "subject": "person:employee-czgjj",
+      "object": "purpose:home-purchase",
+      "validFrom": "2025-01-01T00:00:00Z",
+      "validTo": "2026-01-01T00:00:00Z",
+      "recordedAt": "2025-01-05T00:00:00Z",
+      "sourceDocumentId": "doc-hf-2025",
+      "attributes": {"amount": 1000000, "currency": "CNY"}
+    },
+    {
+      "id": "assert-hf-2025-supplement",
+      "relationType": "may_withdraw_for_home_purchase",
+      "subject": "person:employee-czgjj",
+      "object": "purpose:home-purchase",
+      "validFrom": "2025-06-01T00:00:00Z",
+      "validTo": "2026-01-01T00:00:00Z",
+      "recordedAt": "2025-05-25T00:00:00Z",
+      "sourceDocumentId": "doc-hf-2025-supplement",
+      "attributes": {"amount": 1000000, "currency": "CNY"}
+    },
+    {
+      "id": "assert-hf-2026",
+      "relationType": "may_withdraw_for_home_purchase",
+      "subject": "person:employee-czgjj",
+      "object": "purpose:home-purchase",
+      "validFrom": "2026-01-01T00:00:00Z",
+      "recordedAt": "2025-12-25T00:00:00Z",
+      "sourceDocumentId": "doc-hf-2026",
+      "attributes": {"amount": 1200000, "currency": "CNY"}
+    },
+    {
+      "id": "assert-rent-2024",
+      "relationType": "may_withdraw_for_rent",
+      "subject": "person:employee-czgjj",
+      "object": "purpose:rent",
+      "validFrom": "2024-01-01T00:00:00Z",
+      "recordedAt": "2024-02-01T00:00:00Z",
+      "sourceDocumentId": "doc-hf-2024",
+      "attributes": {"amount": 12000, "currency": "CNY"}
+    },
+    {
+      "id": "assert-rent-corrected",
+      "relationType": "may_withdraw_for_rent",
+      "subject": "person:employee-czgjj",
+      "object": "purpose:rent",
+      "validFrom": "2024-01-01T00:00:00Z",
+      "validTo": "2024-06-01T00:00:00Z",
+      "recordedAt": "2026-03-01T00:00:00Z",
+      "sourceDocumentId": "doc-hf-2024",
+      "attributes": {"amount": 15000, "currency": "CNY"},
+      "supersedes": ["assert-rent-2024"]
+    },
+    {
+      "id": "assert-med-2024",
+      "relationType": "may_withdraw_for_medical",
+      "subject": "person:employee-czgjj",
+      "object": "purpose:medical",
+      "validFrom": "2024-01-01T00:00:00Z",
+      "recordedAt": "2024-03-01T00:00:00Z",
+      "sourceDocumentId": "doc-hf-2024",
+      "attributes": {"amount": 30000, "currency": "CNY"},
+      "retractedAt": "2024-09-01T00:00:00Z",
+      "retractionReason": "extraction error"
+    },
+    {
+      "id": "assert-publishes-2024",
+      "relationType": "publishes",
+      "subject": "person:employee-czgjj",
+      "object": "policy:doc-hf-2024",
+      "validFrom": "2023-12-20T00:00:00Z",
+      "validTo": "2025-06-01T00:00:00Z",
+      "recordedAt": "2024-01-02T00:00:00Z",
+      "validitySource": "ASSERTION_ONLY",
+      "sourceDocumentId": "doc-hf-2024"
+    },
+    {
+      "id": "assert-unknown-2024",
+      "relationType": "may_withdraw_for_overseas",
+      "subject": "person:employee-czgjj",
+      "object": "purpose:overseas",
+      "recordedAt": "2024-04-01T00:00:00Z",
+      "timeKind": "UNKNOWN",
+      "timeUnknown": true,
+      "requiredTimeAnnotation": false
+    },
+    {
+      "id": "assert-license-a",
+      "relationType": "licensed_for",
+      "subject": "person:employee-czgjj",
+      "object": "license:a",
+      "validFrom": "2024-01-01T00:00:00Z",
+      "validTo": "2026-01-01T00:00:00Z",
+      "recordedAt": "2024-01-10T00:00:00Z",
+      "sourceDocumentId": "doc-hf-2024",
+      "attributes": {"scope": "A"}
+    },
+    {
+      "id": "assert-license-b",
+      "relationType": "licensed_for",
+      "subject": "person:employee-czgjj",
+      "object": "license:b",
+      "validFrom": "2024-01-01T00:00:00Z",
+      "validTo": "2026-01-01T00:00:00Z",
+      "recordedAt": "2025-01-10T00:00:00Z",
+      "sourceDocumentId": "doc-hf-2024",
+      "attributes": {"scope": "B"}
+    }
+  ],
+  "cardinalityRules": [
+    {
+      "relationType": "licensed_for",
+      "subject": "person:employee-czgjj",
+      "cardinality": "ONE_TO_ONE"
+    }
+  ],
+  "versionChains": [
+    {
+      "newAssertion": "assert-rent-corrected",
+      "oldAssertion": "assert-rent-2024"
+    }
+  ],
+  "queries": [
+    {
+      "id": "q-annual-2023",
+      "category": "AS_OF",
+      "asOf": "2023-06-01T00:00:00Z",
+      "expect": {
+        "facts": [{"relationType": "may_withdraw_for_home_purchase", "objectId": "purpose:home-purchase", "amounts": [600000]}]
+      }
+    },
+    {
+      "id": "q-annual-2024",
+      "category": "AS_OF",
+      "asOf": "2024-06-01T00:00:00Z",
+      "expect": {
+        "facts": [{"relationType": "may_withdraw_for_home_purchase", "objectId": "purpose:home-purchase", "amounts": [800000]}]
+      }
+    },
+    {
+      "id": "q-annual-2025-resumed",
+      "category": "AS_OF",
+      "asOf": "2025-11-01T00:00:00Z",
+      "expect": {
+        "facts": [{"relationType": "may_withdraw_for_home_purchase", "objectId": "purpose:home-purchase", "amounts": [1000000]}]
+      }
+    },
+    {
+      "id": "q-annual-2026",
+      "category": "AS_OF",
+      "asOf": "2026-02-01T00:00:00Z",
+      "expect": {
+        "facts": [{"relationType": "may_withdraw_for_home_purchase", "objectId": "purpose:home-purchase", "amounts": [1200000]}]
+      }
+    },
+    {
+      "id": "q-suspended-2025",
+      "category": "AS_OF",
+      "asOf": "2025-08-01T00:00:00Z",
+      "documentScope": true,
+      "expect": {
+        "facts": [{"relationType": "may_withdraw_for_home_purchase", "objectId": "purpose:home-purchase", "amounts": [1000000]}],
+        "documents": ["doc-hf-2025-supplement"],
+        "absentDocuments": ["doc-hf-2025"],
+        "noInForceDocument": false
+      }
+    },
+    {
+      "id": "q-latest-before-2023",
+      "category": "LATEST",
+      "asOf": "2022-12-31T00:00:00Z",
+      "documentSelection": "LATEST_IN_FORCE",
+      "documentScope": true,
+      "expect": {
+        "documents": [],
+        "noInForceDocument": true
+      }
+    },
+    {
+      "id": "q-before-effective-2026",
+      "category": "YEAR",
+      "asOf": "2025-12-31T00:00:00Z",
+      "documentScope": true,
+      "expect": {
+        "documents": ["doc-hf-2025", "doc-hf-2025-supplement"],
+        "absentDocuments": ["doc-hf-2026"]
+      }
+    },
+    {
+      "id": "q-year-2025-range",
+      "category": "YEAR",
+      "from": "2025-01-01T00:00:00Z",
+      "to": "2026-01-01T00:00:00Z",
+      "documentScope": true,
+      "expect": {
+        "documents": ["doc-hf-2025", "doc-hf-2025-supplement"],
+        "documentWindows": {
+          "doc-hf-2025": [
+            ["2025-01-01T00:00:00Z", "2025-07-01T00:00:00Z"],
+            ["2025-10-01T00:00:00Z", "2026-01-01T00:00:00Z"]
+          ],
+          "doc-hf-2025-supplement": [
+            ["2025-06-01T00:00:00Z", "2026-01-01T00:00:00Z"]
+          ]
+        }
+      }
+    },
+    {
+      "id": "q-year-2026-range",
+      "category": "YEAR",
+      "from": "2026-01-01T00:00:00Z",
+      "to": "2027-01-01T00:00:00Z",
+      "documentScope": true,
+      "expect": {
+        "documents": ["doc-hf-2026", "doc-hf-2026-changzhou", "doc-hf-2026-shanghai"],
+        "absentDocuments": ["doc-hf-2023", "doc-hf-2024", "doc-hf-2025", "doc-hf-2025-supplement"]
+      }
+    },
+    {
+      "id": "q-latest-2025-03",
+      "category": "LATEST",
+      "asOf": "2025-03-01T00:00:00Z",
+      "documentSelection": "LATEST_IN_FORCE",
+      "documentScope": true,
+      "expect": {
+        "documents": ["doc-hf-2025"],
+        "latestInGroup": true
+      }
+    },
+    {
+      "id": "q-latest-2025-06",
+      "category": "LATEST",
+      "asOf": "2025-06-15T00:00:00Z",
+      "documentSelection": "LATEST_IN_FORCE",
+      "documentScope": true,
+      "expect": {
+        "documents": ["doc-hf-2025-supplement"],
+        "latestInGroup": true
+      }
+    },
+    {
+      "id": "q-latest-2025-08",
+      "category": "LATEST",
+      "asOf": "2025-08-01T00:00:00Z",
+      "documentSelection": "LATEST_IN_FORCE",
+      "documentScope": true,
+      "expect": {
+        "documents": ["doc-hf-2025-supplement"],
+        "latestInGroup": true
+      }
+    },
+    {
+      "id": "q-latest-2025-11",
+      "category": "LATEST",
+      "asOf": "2025-11-01T00:00:00Z",
+      "documentSelection": "LATEST_IN_FORCE",
+      "documentScope": true,
+      "expect": {
+        "documents": ["doc-hf-2025"],
+        "latestInGroup": true
+      }
+    },
+    {
+      "id": "q-latest-2026-10",
+      "category": "LATEST",
+      "asOf": "2026-10-24T00:00:00Z",
+      "documentSelection": "LATEST_IN_FORCE",
+      "documentScope": true,
+      "expect": {
+        "documents": ["doc-hf-2026-changzhou", "doc-hf-2026-shanghai"],
+        "latestInGroup": true,
+        "noInForceDocument": false,
+        "relatedInForceDocuments": ["doc-hf-2026"]
+      }
+    },
+    {
+      "id": "q-retro-current",
+      "category": "RETRO",
+      "asOf": "2024-03-01T00:00:00Z",
+      "knownAsOf": "2026-10-24T00:00:00Z",
+      "expect": {
+        "facts": [{"relationType": "may_withdraw_for_rent", "objectId": "purpose:rent", "amounts": [15000]}]
+      }
+    },
+    {
+      "id": "q-retro-historical",
+      "category": "RETRO",
+      "asOf": "2024-03-01T00:00:00Z",
+      "knownAsOf": "2025-12-31T00:00:00Z",
+      "expect": {
+        "facts": [{"relationType": "may_withdraw_for_rent", "objectId": "purpose:rent", "amounts": [12000]}]
+      }
+    },
+    {
+      "id": "q-retracted-now",
+      "category": "RETRACTED",
+      "asOf": "2024-12-01T00:00:00Z",
+      "expect": {
+        "absentFacts": [{"relationType": "may_withdraw_for_medical", "objectId": "purpose:medical"}]
+      }
+    },
+    {
+      "id": "q-retracted-history",
+      "category": "RETRACTED",
+      "asOf": "2024-12-01T00:00:00Z",
+      "knownAsOf": "2024-08-01T00:00:00Z",
+      "expect": {
+        "facts": [{"relationType": "may_withdraw_for_medical", "objectId": "purpose:medical"}],
+        "factStatuses": [{"relationType": "may_withdraw_for_medical", "objectId": "purpose:medical", "status": "RETRACTED"}]
+      }
+    },
+    {
+      "id": "q-strict-unknown",
+      "category": "STRICT",
+      "asOf": "2024-06-01T00:00:00Z",
+      "timeUnknownPolicy": "EXCLUDE",
+      "expect": {
+        "facts": [{"relationType": "may_withdraw_for_home_purchase", "objectId": "purpose:home-purchase", "amounts": [800000]}],
+        "absentFacts": [{"relationType": "may_withdraw_for_overseas", "objectId": "purpose:overseas"}],
+        "unknownExcluded": 1
+      }
+    },
+    {
+      "id": "q-assertion-only",
+      "category": "AS_OF",
+      "asOf": "2025-03-01T00:00:00Z",
+      "expect": {
+        "facts": [
+          {"relationType": "publishes", "objectId": "policy:doc-hf-2024"},
+          {"relationType": "may_withdraw_for_home_purchase", "objectId": "purpose:home-purchase", "amounts": [1000000]}
+        ]
+      }
+    },
+    {
+      "id": "q-cardinality-2024",
+      "category": "CARDINALITY",
+      "asOf": "2024-06-01T00:00:00Z",
+      "expect": {
+        "conflicts": [{"relationType": "licensed_for", "subject": "person:employee-czgjj"}]
+      }
+    },
+    {
+      "id": "q-cardinality-2026",
+      "category": "CARDINALITY",
+      "asOf": "2026-02-01T00:00:00Z",
+      "expect": {
+        "conflicts": []
+      }
+    },
+    {
+      "id": "q-version-audit",
+      "category": "VERSION",
+      "asOf": "2024-03-01T00:00:00Z",
+      "includeSuperseded": true,
+      "expect": {
+        "supersededHits": [
+          {
+            "assertionId": "assert-rent-2024",
+            "supersededBy": ["assert-rent-corrected"],
+            "auditOnly": true
+          }
+        ]
+      }
+    }
+  ],
+  "gates": {
+    "temporalAnswerAccuracy": 1.0,
+    "strictStaleCitationRate": 0.0,
+    "defaultDocumentScopedStaleCitationRate": 0.0,
+    "defaultAssertionScopedStaleCitationRate": 0.5,
+    "yearPolicyScopeAccuracy": 1.0,
+    "latestPolicyAccuracy": 1.0,
+    "inForceCitationAccuracy": 1.0,
+    "retroactiveCorrectionAccuracy": 1.0,
+    "versionChainCorrectness": 1.0,
+    "cardinalityConflictPrecision": 1.0,
+    "cardinalityConflictRecall": 1.0,
+    "temporalAnnotationRate": 1.0,
+    "documentValidityDeterminableRate": 0.85,
+    "timeUnknownLeakRate": 0.0,
+    "temporalHallucinationRate": 0.0,
+    "projectionRecoveryCorrectness": 1.0,
+    "baselineImprovement": 0.25
+  }
+}

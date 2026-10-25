@@ -14,6 +14,11 @@ import io.github.lightrag.storage.TaskDocumentStore;
 import io.github.lightrag.storage.TaskStageStore;
 import io.github.lightrag.storage.TaskStore;
 import io.github.lightrag.storage.VectorStore;
+import io.github.lightrag.temporal.DocumentValidityStore;
+import io.github.lightrag.temporal.RelationAssertionStore;
+import io.github.lightrag.temporal.RelationProjectionOutbox;
+import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.TemporalGraphView;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -252,6 +257,36 @@ public final class ArcadeStorageProvider implements AtomicStorageProvider, OneSh
         for (var entry : chunkJournalsByDocument.entrySet()) {
             documentGraphJournalStore.appendChunks(entry.getKey(), entry.getValue());
         }
+    }
+
+    /**
+     * ArcadeDB is explicitly outside the first-release six-backend temporal scope. Every temporal
+     * accessor fails with {@code TEMPORAL_UNSUPPORTED} instead of silently serving untimed graph
+     * edges or falling back to another store.
+     */
+    @Override
+    public TemporalGraphView temporalGraphView(String workspaceId) {
+        throw ArcadeTemporalSupport.unsupported("temporalGraphView");
+    }
+
+    @Override
+    public RelationAssertionStore relationAssertionStore() {
+        throw ArcadeTemporalSupport.unsupported("relationAssertionStore");
+    }
+
+    @Override
+    public DocumentValidityStore documentValidityStore() {
+        throw ArcadeTemporalSupport.unsupported("documentValidityStore");
+    }
+
+    @Override
+    public RelationProjectionOutbox relationProjectionOutbox() {
+        throw ArcadeTemporalSupport.unsupported("relationProjectionOutbox");
+    }
+
+    @Override
+    public RelationProjectionStore relationProjectionStore() {
+        throw ArcadeTemporalSupport.unsupported("relationProjectionStore");
     }
 
     private void truncateAll() {

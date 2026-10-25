@@ -1,13 +1,29 @@
 package io.github.lightrag.rdf;
 
+import io.github.lightrag.ontology.AttributeValues;
 import io.github.lightrag.ontology.Identity;
 import io.github.lightrag.ontology.Ontology;
+import io.github.lightrag.ontology.OntologyCardinality;
+import io.github.lightrag.ontology.OntologyConflictPolicy;
 import io.github.lightrag.ontology.OntologyEntityType;
 import io.github.lightrag.ontology.OntologyPattern;
 import io.github.lightrag.ontology.OntologyProperty;
 import io.github.lightrag.ontology.OntologyPropertyType;
+import io.github.lightrag.ontology.OntologyRelationContract;
 import io.github.lightrag.ontology.OntologyRelationType;
+import io.github.lightrag.ontology.OntologyRoleConstraint;
+import io.github.lightrag.ontology.OntologyStructureValidator;
+import io.github.lightrag.ontology.PropertyConstraints;
 import io.github.lightrag.ontology.SourceBinding;
+import io.github.lightrag.ontology.rdf.ShaclPatternPortability;
+import io.github.lightrag.temporal.Directionality;
+import io.github.lightrag.temporal.DocumentType;
+import io.github.lightrag.temporal.TemporalProfile;
+import io.github.lightrag.temporal.TemporalProfileKind;
+import io.github.lightrag.temporal.TemporalValidationException;
+import io.github.lightrag.temporal.TimePrecision;
+import io.github.lightrag.temporal.ValidityRequirement;
+import io.github.lightrag.temporal.ValiditySource;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonException;
@@ -41,9 +57,12 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -59,6 +78,8 @@ import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 /**
  * RDF4J-based importer for Turtle, RDF/XML and JSON-LD ontology documents.
@@ -75,15 +96,23 @@ import java.util.TreeSet;
  *       ({@code lg:owner}, falling back to {@code rdfs:domain});</li>
  *   <li>{@code lg:RelationAttribute} becomes an owner-scoped relation property;</li>
  *   <li>{@code lg:SourceBinding}, {@code lg:version} and
- *       {@code lg:definitionHash} are imported when present.</li>
+ *       {@code lg:definitionHash} are imported when present;</li>
+ *   <li>{@code rdfs:subClassOf} and {@code lg:abstract} populate entity
+ *       inheritance and abstraction;</li>
+ *   <li>{@code owl:SymmetricProperty} and the {@code lg:} relation contract
+ *       vocabulary populate directionality, roles, domains/ranges, cardinality,
+ *       temporal profile and conflict policy;</li>
+ *   <li>SHACL {@code sh:datatype}/{@code sh:class} hints are used when the
+ *       core vocabulary is absent; other SHACL constraints are reported.</li>
  * </ul>
  *
- * <p>Unsupported axioms (subclass relations, restrictions, equivalence,
- * cardinality, {@code owl:imports}, SHACL shapes, ...) are ignored; when
- * {@link RdfImportOptions#allowUnknownAxioms()} is enabled a deterministic
- * warning is recorded. No reasoner is used, no remote document is fetched, and
- * the result is a draft: the importer never assigns a version or applies
- * governance changes.
+ * <p>Unsupported constructs (OWL restrictions, {@code owl:imports},
+ * SHACL-SPARQL, external shapes, ...) are reported as
+ * {@code UNSUPPORTED_CONSTRUCT} warnings and never silently dropped. Unknown
+ * axioms additionally produce deterministic warnings when
+ * {@link RdfImportOptions#allowUnknownAxioms()} is enabled. No reasoner is
+ * used, no remote document is fetched, and the result is a draft: the importer
+ * never assigns a version or applies governance changes.
  */
 public final class OntologyRdfImporter {
 
@@ -444,12 +473,14 @@ public final class OntologyRdfImporter {
         String displayName,
         OntologyPropertyType type,
         String description,
+        PropertyConstraints constraints,
         SourceBinding sourceBinding
     ) {
         boolean sameFields(PropertyDeclaration other) {
             return displayName.equals(other.displayName)
                 && type == other.type
                 && Objects.equals(description, other.description)
+                && Objects.equals(constraints, other.constraints)
                 && Objects.equals(sourceBinding, other.sourceBinding);
         }
 
@@ -463,6 +494,9 @@ public final class OntologyRdfImporter {
             }
             if (!Objects.equals(description, other.description)) {
                 result.add("description");
+            }
+            if (!Objects.equals(constraints, other.constraints)) {
+                result.add("constraints");
             }
             if (!Objects.equals(sourceBinding, other.sourceBinding)) {
                 result.add("sourceBinding");
@@ -505,6 +539,19 @@ public final class OntologyRdfImporter {
         private final Map<PropertyKey, PropertyDeclaration> declarations = new TreeMap<>();
         private final Map<String, Integer> ignoredPredicates = new TreeMap<>();
         private final Map<String, Integer> ignoredTypes = new TreeMap<>();
+        private final Map<String, Integer> unsupportedConstructs = new TreeMap<>();
+
+        private final Map<String, List<String>> parentsByClassIri = new TreeMap<>();
+        private final Map<String, Boolean> abstractByClassIri = new TreeMap<>();
+        private final Map<String, OntologyRelationContract> contractsByRelationIri = new TreeMap<>();
+        private final Map<String, OntologyPropertyType> shaclDatatypesByPropertyIri = new TreeMap<>();
+        private final Map<String, Set<String>> shaclDatatypeIrisByPropertyIri = new TreeMap<>();
+        private final Map<String, String> rangeDatatypeIrisByPropertyIri = new TreeMap<>();
+        private final Map<String, List<EnumDatatypeCheck>> shaclEnumChecksByPropertyIri =
+            new TreeMap<>();
+        private final Map<String, List<OntologyPattern>> shaclPatternsByRelationIri = new TreeMap<>();
+        private final Map<String, List<PropertyConstraints>> shaclConstraintsByPropertyIri =
+            new TreeMap<>();
 
         private int sourceBindingCount;
 
@@ -520,10 +567,15 @@ public final class OntologyRdfImporter {
         ImportResult map() {
             collectNodeKinds();
             buildClasses();
+            readShaclShapes();
             buildRelations();
+            importInheritance();
             importDatatypeProperties();
             importRelationAttributes();
+            importContracts();
+            collectUnsupportedConstructs();
             collectUnknownAxioms();
+            flushUnsupportedConstructs();
 
             if (statementCount == 0) {
                 warnings.add("The RDF document contained no statements.");
@@ -536,6 +588,10 @@ public final class OntologyRdfImporter {
 
             try {
                 Ontology ontology = new Ontology(entityTypes, relationTypes, version, metadata);
+                // Imported declarations must satisfy the same invariants as hand-built
+                // ontologies; otherwise an invalid regex or contradictory range would
+                // only surface at write time.
+                OntologyStructureValidator.validate(ontology);
                 ImportResult.ImportStats stats = new ImportResult.ImportStats(
                     statementCount,
                     entityTypes.size(),
@@ -641,7 +697,8 @@ public final class OntologyRdfImporter {
 
                 if (type.equals(OWL.CLASS.stringValue()) || type.equals(RDFS.CLASS.stringValue())) {
                     registerClass(subject);
-                } else if (type.equals(OWL.OBJECTPROPERTY.stringValue())) {
+                } else if (type.equals(OWL.OBJECTPROPERTY.stringValue())
+                    || type.equals(OWL.SYMMETRICPROPERTY.stringValue())) {
                     registerObjectProperty(subject);
                 } else if (type.equals(OWL.DATATYPEPROPERTY.stringValue())) {
                     registerDatatypeProperty(subject);
@@ -766,7 +823,9 @@ public final class OntologyRdfImporter {
                 String description = singleLiteral(
                     subject, RDFS.COMMENT, "rdfs:comment of " + iriString);
                 SourceBinding binding = sourceBinding(subject);
-                List<OntologyPattern> patterns = readPatterns(subject, iriString);
+                List<OntologyPattern> patterns = mergeShaclPatterns(
+                    iriString, readPatterns(subject, iriString)
+                );
                 String identity = identityOf(label, "relation");
 
                 String previous = relationIdentityToIri.putIfAbsent(identity, iriString);
@@ -781,6 +840,24 @@ public final class OntologyRdfImporter {
                 ));
                 relationLabelByIri.put(iriString, label);
             }
+        }
+
+        private List<OntologyPattern> mergeShaclPatterns(
+            String relationIri,
+            List<OntologyPattern> patterns
+        ) {
+            List<OntologyPattern> hints = shaclPatternsByRelationIri.get(relationIri);
+            if (hints == null || hints.isEmpty()) {
+                return patterns;
+            }
+            Map<String, OntologyPattern> merged = new TreeMap<>();
+            for (OntologyPattern pattern : patterns) {
+                merged.put(pattern.identityId(), pattern);
+            }
+            for (OntologyPattern pattern : hints) {
+                merged.putIfAbsent(pattern.identityId(), pattern);
+            }
+            return List.copyOf(merged.values());
         }
 
         private List<OntologyPattern> readPatterns(Resource subject, String iriString) {
@@ -980,7 +1057,15 @@ public final class OntologyRdfImporter {
 
                 for (IRI owner : owners) {
                     String ownerLabel = classLabelByIri.get(owner.stringValue());
-                    addDeclaration(PropertyKind.ENTITY, ownerLabel, name, type, description, binding);
+                    addDeclaration(
+                        PropertyKind.ENTITY,
+                        ownerLabel,
+                        name,
+                        type,
+                        description,
+                        constraintsFor(subject, iriString, type),
+                        binding
+                    );
                 }
             }
         }
@@ -1108,7 +1193,15 @@ public final class OntologyRdfImporter {
                     description = comment;
                 }
                 SourceBinding binding = sourceBinding(subject);
-                addDeclaration(PropertyKind.RELATION, ownerLabel, name, type, description, binding);
+                addDeclaration(
+                    PropertyKind.RELATION,
+                    ownerLabel,
+                    name,
+                    type,
+                    description,
+                    constraintsFor(subject, iriString, type),
+                    binding
+                );
             }
         }
 
@@ -1140,6 +1233,1160 @@ public final class OntologyRdfImporter {
         }
 
         // --------------------------------------------------------------
+        // Inheritance and abstraction
+        // --------------------------------------------------------------
+
+        private void importInheritance() {
+            Map<String, List<String>> graphByChildIri = new TreeMap<>();
+            for (String iriString : classIris) {
+                IRI subject = VALUE_FACTORY.createIRI(iriString);
+                List<String> parentIris = new ArrayList<>();
+                for (Value value : objects(subject, RDFS.SUBCLASSOF)) {
+                    if (!(value instanceof IRI parent)) {
+                        warnings.add(
+                            "rdfs:subClassOf of class '" + iriString
+                                + "' is not an IRI; parent ignored."
+                        );
+                        continue;
+                    }
+                    if (parent.stringValue().equals(iriString)) {
+                        warnings.add(
+                            "Class '" + iriString
+                                + "' declares itself as a parent type; edge ignored."
+                        );
+                        continue;
+                    }
+                    if (!classLabelByIri.containsKey(parent.stringValue())) {
+                        warnings.add(
+                            "rdfs:subClassOf of class '" + iriString
+                                + "' references undeclared parent '" + parent.stringValue()
+                                + "'; parent ignored."
+                        );
+                        continue;
+                    }
+                    if (!parentIris.contains(parent.stringValue())) {
+                        parentIris.add(parent.stringValue());
+                    }
+                }
+                parentIris.sort(Comparator.naturalOrder());
+                graphByChildIri.put(iriString, parentIris);
+
+                String abstractLexical = extensionNamespace == null
+                    ? null
+                    : singleLiteral(
+                        subject,
+                        extensionIri(RdfVocabulary.ABSTRACT),
+                        "lg:abstract of " + iriString
+                    );
+                if (abstractLexical != null) {
+                    Boolean abstractValue = parseBoolean(
+                        abstractLexical, "lg:abstract of " + iriString
+                    );
+                    if (abstractValue != null) {
+                        abstractByClassIri.put(iriString, abstractValue);
+                    }
+                }
+            }
+
+            for (String iriString : graphByChildIri.keySet()) {
+                detectInheritanceCycle(
+                    graphByChildIri, iriString, new LinkedHashSet<>(), new HashSet<>()
+                );
+            }
+
+            for (Map.Entry<String, List<String>> entry : graphByChildIri.entrySet()) {
+                List<String> parentLabels = new ArrayList<>();
+                for (String parentIri : entry.getValue()) {
+                    parentLabels.add(classLabelByIri.get(parentIri));
+                }
+                parentLabels.sort(Comparator.comparing(Identity::identityId));
+                if (!parentLabels.isEmpty()) {
+                    parentsByClassIri.put(entry.getKey(), List.copyOf(parentLabels));
+                }
+            }
+        }
+
+        private void detectInheritanceCycle(
+            Map<String, List<String>> graph,
+            String node,
+            LinkedHashSet<String> stack,
+            Set<String> done
+        ) {
+            if (done.contains(node) || !stack.add(node)) {
+                return;
+            }
+            List<String> parents = graph.get(node);
+            if (parents != null) {
+                java.util.Iterator<String> iterator = parents.iterator();
+                while (iterator.hasNext()) {
+                    String parent = iterator.next();
+                    if (stack.contains(parent)) {
+                        iterator.remove();
+                        warnings.add(
+                            "Inheritance cycle detected via rdfs:subClassOf: '"
+                                + parent + "' -> '" + node + "'; edge ignored."
+                        );
+                    } else {
+                        detectInheritanceCycle(graph, parent, stack, done);
+                    }
+                }
+            }
+            stack.remove(node);
+            done.add(node);
+        }
+
+        // --------------------------------------------------------------
+        // Relation contracts
+        // --------------------------------------------------------------
+
+        private void importContracts() {
+            for (String iriString : objectPropertyIris) {
+                IRI subject = VALUE_FACTORY.createIRI(iriString);
+
+                Directionality directionality = null;
+                String directionalityLexical = extensionNamespace == null
+                    ? null
+                    : singleLiteral(
+                        subject,
+                        extensionIri(RdfVocabulary.DIRECTIONALITY),
+                        "lg:directionality of " + iriString
+                    );
+                if (directionalityLexical != null) {
+                    directionality = enumValue(
+                        Directionality.class,
+                        directionalityLexical,
+                        "lg:directionality of " + iriString
+                    );
+                }
+                if (model.contains(subject, RDF.TYPE, OWL.SYMMETRICPROPERTY)) {
+                    if (directionality != null && directionality != Directionality.SYMMETRIC) {
+                        throw new OntologyImportException(
+                            "Relation '" + iriString + "' declares owl:SymmetricProperty but "
+                                + "lg:directionality '" + directionality + "'"
+                        );
+                    }
+                    directionality = Directionality.SYMMETRIC;
+                }
+
+                List<String> domainTypes = extensionClassLabels(
+                    subject,
+                    RdfVocabulary.DOMAIN_TYPE,
+                    "lg:domainType of " + iriString
+                );
+                List<String> rangeTypes = extensionClassLabels(
+                    subject,
+                    RdfVocabulary.RANGE_TYPE,
+                    "lg:rangeType of " + iriString
+                );
+                List<OntologyRoleConstraint> roles = importRoles(subject, iriString);
+                OntologyCardinality cardinality = importCardinality(subject, iriString);
+                TemporalProfile temporalProfile = importTemporalProfile(subject, iriString);
+                String conflictPolicyLexical = extensionNamespace == null
+                    ? null
+                    : singleLiteral(
+                        subject,
+                        extensionIri(RdfVocabulary.CONFLICT_POLICY),
+                        "lg:conflictPolicy of " + iriString
+                    );
+                OntologyConflictPolicy conflictPolicy = conflictPolicyLexical == null
+                    ? null
+                    : enumValue(
+                        OntologyConflictPolicy.class,
+                        conflictPolicyLexical,
+                        "lg:conflictPolicy of " + iriString
+                    );
+
+                boolean hasContract = directionality != null
+                    || !roles.isEmpty()
+                    || !domainTypes.isEmpty()
+                    || !rangeTypes.isEmpty()
+                    || cardinality != null
+                    || temporalProfile != null
+                    || conflictPolicy != null;
+                if (!hasContract) {
+                    continue;
+                }
+
+                contractsByRelationIri.put(iriString, new OntologyRelationContract(
+                    directionality == null ? Directionality.UNDIRECTED : directionality,
+                    roles.isEmpty() ? null : roles,
+                    domainTypes,
+                    rangeTypes,
+                    cardinality,
+                    temporalProfile,
+                    conflictPolicy == null ? OntologyConflictPolicy.NONE : conflictPolicy
+                ));
+            }
+        }
+
+        private List<String> extensionClassLabels(
+            Resource subject,
+            String localName,
+            String field
+        ) {
+            if (extensionNamespace == null) {
+                return List.of();
+            }
+            List<Value> values = objects(subject, extensionIri(localName));
+            if (values.isEmpty()) {
+                return List.of();
+            }
+            Set<String> labels = new TreeSet<>();
+            for (Value value : values) {
+                if (!(value instanceof IRI iri)) {
+                    warnings.add(field + " must be an IRI; value ignored.");
+                    continue;
+                }
+                String label = classLabelByIri.get(iri.stringValue());
+                if (label == null) {
+                    warnings.add(
+                        field + " references undeclared class '" + iri.stringValue()
+                            + "'; value ignored."
+                    );
+                    continue;
+                }
+                labels.add(label);
+            }
+            return List.copyOf(labels);
+        }
+
+        private List<OntologyRoleConstraint> importRoles(Resource subject, String iriString) {
+            if (extensionNamespace == null) {
+                return List.of();
+            }
+            List<OntologyRoleConstraint> roles = new ArrayList<>();
+            Set<String> seen = new TreeSet<>();
+            for (Value value : objects(subject, extensionIri(RdfVocabulary.ROLE))) {
+                if (!(value instanceof Resource node)) {
+                    warnings.add("lg:role of '" + iriString + "' is not a resource; skipped.");
+                    continue;
+                }
+                String roleName = singleLiteral(
+                    node,
+                    extensionIri(RdfVocabulary.ROLE_NAME),
+                    "lg:roleName of relation '" + iriString + "'"
+                );
+                if (roleName == null) {
+                    warnings.add(
+                        "lg:role node of '" + iriString + "' has no lg:roleName; skipped."
+                    );
+                    continue;
+                }
+                String normalizedRole = roleName.strip().toUpperCase(Locale.ROOT);
+                if (!seen.add(normalizedRole)) {
+                    throw new OntologyImportException(
+                        "Relation '" + iriString + "' declares duplicate role '"
+                            + normalizedRole + "'"
+                    );
+                }
+                int minCount = intField(
+                    node,
+                    extensionIri(RdfVocabulary.MIN_COUNT),
+                    0,
+                    "lg:minCount of role '" + normalizedRole + "'"
+                );
+                int maxCount = intField(
+                    node,
+                    extensionIri(RdfVocabulary.MAX_COUNT),
+                    -1,
+                    "lg:maxCount of role '" + normalizedRole + "'"
+                );
+                List<String> allowedTypes = extensionClassLabels(
+                    node,
+                    RdfVocabulary.ALLOWED_TYPE,
+                    "lg:allowedType of role '" + normalizedRole + "'"
+                );
+                roles.add(new OntologyRoleConstraint(
+                    normalizedRole, allowedTypes, minCount, maxCount
+                ));
+            }
+            roles.sort(Comparator.comparing(OntologyRoleConstraint::role));
+            return List.copyOf(roles);
+        }
+
+        private OntologyCardinality importCardinality(Resource subject, String iriString) {
+            if (extensionNamespace == null) {
+                return null;
+            }
+            List<Value> values = objects(subject, extensionIri(RdfVocabulary.CARDINALITY));
+            if (values.isEmpty()) {
+                return null;
+            }
+            Value value = uniqueResource(values, "lg:cardinality of '" + iriString + "'");
+            if (!(value instanceof Resource node)) {
+                return null;
+            }
+            Set<String> keyRoles = new TreeSet<>();
+            List<Value> keyRoleValues = objects(node, extensionIri(RdfVocabulary.KEY_ROLE));
+            if (!keyRoleValues.isEmpty()) {
+                for (String keyRole : literalValues(
+                    keyRoleValues, "lg:keyRole of relation '" + iriString + "'")) {
+                    if (!keyRole.isBlank()) {
+                        keyRoles.add(keyRole.strip().toUpperCase(Locale.ROOT));
+                    }
+                }
+            }
+            int maxCount = intField(
+                node,
+                extensionIri(RdfVocabulary.MAX_COUNT),
+                1,
+                "lg:maxCount of lg:cardinality for '" + iriString + "'"
+            );
+            boolean perTimePoint = booleanField(
+                node,
+                extensionIri(RdfVocabulary.PER_TIME_POINT),
+                false,
+                "lg:perTimePoint of lg:cardinality for '" + iriString + "'"
+            );
+            return new OntologyCardinality(keyRoles, maxCount, perTimePoint);
+        }
+
+        private TemporalProfile importTemporalProfile(Resource subject, String iriString) {
+            if (extensionNamespace == null) {
+                return null;
+            }
+            List<Value> values = objects(subject, extensionIri(RdfVocabulary.TEMPORAL_PROFILE));
+            if (values.isEmpty()) {
+                return null;
+            }
+            Value value = uniqueResource(
+                values, "lg:temporalProfile of '" + iriString + "'"
+            );
+            if (!(value instanceof Resource node)) {
+                return null;
+            }
+            String kindLexical = singleLiteral(
+                node,
+                extensionIri(RdfVocabulary.KIND),
+                "lg:kind of lg:temporalProfile for '" + iriString + "'"
+            );
+            if (kindLexical == null) {
+                warnings.add(
+                    "lg:temporalProfile of '" + iriString
+                        + "' has no lg:kind; profile ignored."
+                );
+                return null;
+            }
+            TemporalProfileKind kind = enumValue(
+                TemporalProfileKind.class,
+                kindLexical,
+                "lg:kind of lg:temporalProfile for '" + iriString + "'"
+            );
+            String validityLexical = singleLiteral(
+                node,
+                extensionIri(RdfVocabulary.VALIDITY),
+                "lg:validity of lg:temporalProfile for '" + iriString + "'"
+            );
+            ValidityRequirement validity = validityLexical == null
+                ? ValidityRequirement.OPTIONAL
+                : enumValue(
+                    ValidityRequirement.class,
+                    validityLexical,
+                    "lg:validity of lg:temporalProfile for '" + iriString + "'"
+                );
+            String precisionLexical = singleLiteral(
+                node,
+                extensionIri(RdfVocabulary.DEFAULT_PRECISION),
+                "lg:defaultPrecision of lg:temporalProfile for '" + iriString + "'"
+            );
+            TimePrecision precision = precisionLexical == null
+                ? TimePrecision.UNKNOWN
+                : enumValue(
+                    TimePrecision.class,
+                    precisionLexical,
+                    "lg:defaultPrecision of lg:temporalProfile for '" + iriString + "'"
+                );
+            String validitySourceLexical = singleLiteral(
+                node,
+                extensionIri(RdfVocabulary.VALIDITY_SOURCE),
+                "lg:validitySource of lg:temporalProfile for '" + iriString + "'"
+            );
+            ValiditySource validitySource = validitySourceLexical == null
+                ? ValiditySource.ASSERTION_ONLY
+                : enumValue(
+                    ValiditySource.class,
+                    validitySourceLexical,
+                    "lg:validitySource of lg:temporalProfile for '" + iriString + "'"
+                );
+            boolean openEndedAllowed = booleanField(
+                node,
+                extensionIri(RdfVocabulary.OPEN_ENDED_ALLOWED),
+                false,
+                "lg:openEndedAllowed of lg:temporalProfile for '" + iriString + "'"
+            );
+            boolean unknownAllowed = booleanField(
+                node,
+                extensionIri(RdfVocabulary.UNKNOWN_ALLOWED),
+                false,
+                "lg:unknownAllowed of lg:temporalProfile for '" + iriString + "'"
+            );
+            Set<DocumentType> documentTypes = new TreeSet<>();
+            for (Value documentTypeValue : objects(
+                node, extensionIri(RdfVocabulary.DOCUMENT_TYPE))) {
+                if (!(documentTypeValue instanceof Literal literal)) {
+                    warnings.add(
+                        "lg:documentType of lg:temporalProfile for '" + iriString
+                            + "' is not a literal; value ignored."
+                    );
+                    continue;
+                }
+                documentTypes.add(enumValue(
+                    DocumentType.class,
+                    literal.getLabel(),
+                    "lg:documentType of lg:temporalProfile for '" + iriString + "'"
+                ));
+            }
+            try {
+                return new TemporalProfile(
+                    kind,
+                    validity,
+                    precision,
+                    openEndedAllowed,
+                    unknownAllowed,
+                    validitySource,
+                    documentTypes
+                );
+            } catch (TemporalValidationException e) {
+                throw new OntologyImportException(
+                    "Invalid temporal profile for relation '" + iriString + "': "
+                        + e.getMessage(), e
+                );
+            }
+        }
+
+        private <E extends Enum<E>> E enumValue(
+            Class<E> enumType,
+            String lexical,
+            String field
+        ) {
+            String normalized = lexical == null ? "" : lexical.strip().toUpperCase(Locale.ROOT);
+            try {
+                return Enum.valueOf(enumType, normalized);
+            } catch (IllegalArgumentException e) {
+                throw new OntologyImportException(
+                    field + " has unsupported value '" + lexical + "'", e
+                );
+            }
+        }
+
+        private int intField(Resource subject, IRI predicate, int defaultValue, String field) {
+            String lexical = singleLiteral(subject, predicate, field);
+            if (lexical == null) {
+                return defaultValue;
+            }
+            try {
+                return Integer.parseInt(lexical.strip());
+            } catch (NumberFormatException e) {
+                throw new OntologyImportException(
+                    field + " is not an integer: '" + lexical + "'", e
+                );
+            }
+        }
+
+        private boolean booleanField(
+            Resource subject,
+            IRI predicate,
+            boolean defaultValue,
+            String field
+        ) {
+            String lexical = singleLiteral(subject, predicate, field);
+            if (lexical == null) {
+                return defaultValue;
+            }
+            Boolean parsed = parseBoolean(lexical, field);
+            if (parsed == null) {
+                throw new OntologyImportException(
+                    field + " is not a boolean: '" + lexical + "'"
+                );
+            }
+            return parsed;
+        }
+
+        private Boolean parseBoolean(String lexical, String field) {
+            String normalized = lexical.strip().toLowerCase(Locale.ROOT);
+            return switch (normalized) {
+                case "true", "1" -> Boolean.TRUE;
+                case "false", "0" -> Boolean.FALSE;
+                default -> {
+                    warnings.add(field + " has unsupported boolean value '" + lexical + "'; ignored.");
+                    yield null;
+                }
+            };
+        }
+
+        private Value uniqueResource(List<Value> values, String field) {
+            if (values.size() > 1) {
+                throw new OntologyImportException(field + " must have exactly one value");
+            }
+            Value value = values.get(0);
+            if (!(value instanceof Resource)) {
+                throw new OntologyImportException(field + " must be a resource");
+            }
+            return value;
+        }
+
+        // --------------------------------------------------------------
+        // SHACL shapes
+        // --------------------------------------------------------------
+
+        private void readShaclShapes() {
+            record ShapeRead(Resource shape, String sourceLabel) {
+            }
+            Set<Resource> nodeShapes = new LinkedHashSet<>();
+            for (Statement statement : model.filter(null, RDF.TYPE, shacl("NodeShape"))) {
+                nodeShapes.add(statement.getSubject());
+            }
+            // sh:targetClass makes a shape a node shape even without an explicit rdf:type,
+            // unless it also has sh:path, in which case it is a property shape with an
+            // implicit class target.
+            for (Statement statement : model.filter(null, shacl("targetClass"), null)) {
+                if (objects(statement.getSubject(), shacl("path")).isEmpty()) {
+                    nodeShapes.add(statement.getSubject());
+                }
+            }
+            Set<ShapeRead> pendingReads = new LinkedHashSet<>();
+            Set<Resource> referencedPropertyShapes = new LinkedHashSet<>();
+            for (Resource nodeShape : nodeShapes) {
+                List<Value> targets = objects(nodeShape, shacl("targetClass"));
+                List<String> sourceLabels = new ArrayList<>();
+                Set<String> unknownTargets = new TreeSet<>();
+                for (Value target : targets) {
+                    if (target instanceof IRI iri
+                        && classLabelByIri.containsKey(iri.stringValue())) {
+                        sourceLabels.add(classLabelByIri.get(iri.stringValue()));
+                    } else {
+                        unknownTargets.add(target.stringValue());
+                    }
+                }
+                if (targets.isEmpty()) {
+                    recordUnsupported("SHACL NodeShape without sh:targetClass");
+                } else if (!unknownTargets.isEmpty()) {
+                    recordUnsupported(
+                        "SHACL NodeShape targeting a class that is not an imported "
+                            + "owl:Class: " + String.join(", ", unknownTargets)
+                    );
+                }
+                if (sourceLabels.isEmpty()) {
+                    continue;
+                }
+                // Every target is its own constraint context: a shape that targets both
+                // Person and Org produces both relation patterns instead of only the first.
+                for (Value propertyValue : objects(nodeShape, shacl("property"))) {
+                    if (!(propertyValue instanceof Resource propertyShape)) {
+                        recordUnsupported("SHACL sh:property value that is not a shape node");
+                        continue;
+                    }
+                    referencedPropertyShapes.add(propertyShape);
+                    for (String sourceLabel : sourceLabels) {
+                        pendingReads.add(new ShapeRead(propertyShape, sourceLabel));
+                    }
+                }
+                reportNodeShapeConstraints(nodeShape);
+                if (!objects(nodeShape, shacl("or")).isEmpty()
+                    || !objects(nodeShape, shacl("and")).isEmpty()
+                    || !objects(nodeShape, shacl("not")).isEmpty()
+                    || !objects(nodeShape, shacl("xone")).isEmpty()) {
+                    recordUnsupported("SHACL logical constraint on a NodeShape");
+                }
+            }
+            // A shape with both sh:path and sh:targetClass constrains every target context,
+            // even when a NodeShape already references it; the reference does not replace
+            // the shape's own targets.
+            for (Statement statement : model.filter(null, shacl("path"), null)) {
+                Resource shape = statement.getSubject();
+                List<Value> targets = objects(shape, shacl("targetClass"));
+                if (targets.isEmpty()) {
+                    continue;
+                }
+                boolean knownTarget = false;
+                for (Value target : targets) {
+                    if (target instanceof IRI iri
+                        && classLabelByIri.containsKey(iri.stringValue())) {
+                        pendingReads.add(
+                            new ShapeRead(shape, classLabelByIri.get(iri.stringValue()))
+                        );
+                        knownTarget = true;
+                    }
+                }
+                if (!knownTarget) {
+                    recordUnsupported(
+                        "SHACL PropertyShape targeting a class that is not an imported owl:Class"
+                    );
+                }
+            }
+            for (ShapeRead read : pendingReads) {
+                readPropertyShape(read.shape(), read.sourceLabel());
+            }
+            for (Statement statement : model.filter(null, RDF.TYPE, shacl("PropertyShape"))) {
+                Resource shape = statement.getSubject();
+                if (!referencedPropertyShapes.contains(shape)
+                    && objects(shape, shacl("targetClass")).isEmpty()) {
+                    recordUnsupported(
+                        "standalone SHACL PropertyShape not referenced by any NodeShape"
+                    );
+                }
+            }
+        }
+
+        private void reportNodeShapeConstraints(Resource nodeShape) {
+            for (String constraint : List.of(
+                "closed", "ignoredProperties", "nodeKind", "class", "datatype",
+                "hasValue", "minCount", "maxCount", "pattern", "in", "minInclusive",
+                "maxInclusive", "uniqueLang", "languageIn", "minLength", "maxLength",
+                "equals", "disjoint", "node")) {
+                if (!objects(nodeShape, shacl(constraint)).isEmpty()) {
+                    recordUnsupported("SHACL sh:" + constraint + " on a NodeShape");
+                }
+            }
+        }
+
+        private void readPropertyShape(Resource shape, String sourceLabel) {
+            List<Value> pathValues = objects(shape, shacl("path"));
+            if (pathValues.size() != 1 || !(pathValues.get(0) instanceof IRI path)) {
+                recordUnsupported("SHACL PropertyShape without a single IRI sh:path");
+                return;
+            }
+            String pathIri = path.stringValue();
+            boolean objectPath = objectPropertyIris.contains(pathIri);
+            boolean datatypePath = datatypePropertyIris.contains(pathIri)
+                || relationAttributeIris.contains(pathIri);
+            if (!objectPath && !datatypePath) {
+                recordUnsupported(
+                    "SHACL PropertyShape whose sh:path is not an imported property"
+                );
+                return;
+            }
+
+            for (Value datatypeValue : objects(shape, shacl("datatype"))) {
+                if (!(datatypeValue instanceof IRI datatypeIri)) {
+                    recordUnsupported("SHACL sh:datatype that is not an IRI");
+                    continue;
+                }
+                Optional<OntologyPropertyType> mapped =
+                    RdfFormatValue.fromXsdDatatype(datatypeIri.stringValue());
+                if (mapped.isEmpty()) {
+                    recordUnsupported("SHACL sh:datatype with an unsupported XSD datatype");
+                    continue;
+                }
+                if (!datatypePath) {
+                    recordUnsupported("SHACL sh:datatype on an object property path");
+                    continue;
+                }
+                OntologyPropertyType previous = shaclDatatypesByPropertyIri.putIfAbsent(
+                    pathIri, mapped.get()
+                );
+                if (previous != null && previous != mapped.get()) {
+                    throw new OntologyImportException(
+                        "SHACL sh:datatype conflicts with another declaration for property '"
+                            + pathIri + "'"
+                    );
+                }
+                shaclDatatypeIrisByPropertyIri
+                    .computeIfAbsent(pathIri, key -> new TreeSet<>())
+                    .add(datatypeIri.stringValue());
+            }
+
+            for (Value classValue : objects(shape, shacl("class"))) {
+                if (!objectPath || sourceLabel == null) {
+                    recordUnsupported("SHACL sh:class on a datatype property path");
+                    continue;
+                }
+                if (!(classValue instanceof IRI classIri)
+                    || !classLabelByIri.containsKey(classIri.stringValue())) {
+                    recordUnsupported("SHACL sh:class referencing an undeclared class");
+                    continue;
+                }
+                OntologyPattern pattern = new OntologyPattern(
+                    sourceLabel, classLabelByIri.get(classIri.stringValue())
+                );
+                shaclPatternsByRelationIri
+                    .computeIfAbsent(pathIri, key -> new ArrayList<>())
+                    .add(pattern);
+            }
+
+            for (Value nodeKind : objects(shape, shacl("nodeKind"))) {
+                if (!(nodeKind instanceof IRI kindIri)) {
+                    recordUnsupported("SHACL sh:nodeKind that is not an IRI");
+                    continue;
+                }
+                String lexical = kindIri.stringValue();
+                boolean supported = (objectPath && lexical.equals(shacl("IRI").stringValue()))
+                    || (datatypePath && lexical.equals(shacl("Literal").stringValue()));
+                if (!supported) {
+                    recordUnsupported("SHACL sh:nodeKind value");
+                }
+            }
+
+            readValueConstraints(shape, pathIri, datatypePath);
+
+            for (String constraint : List.of(
+                "lessThan", "lessThanOrEquals", "hasValue", "qualifiedValueShape",
+                "qualifiedMinCount", "qualifiedMaxCount", "uniqueLang", "minLength",
+                "maxLength", "languageIn", "equals", "disjoint", "closed",
+                "ignoredProperties", "node", "or", "and", "not", "xone")) {
+                if (!objects(shape, shacl(constraint)).isEmpty()) {
+                    recordUnsupported("SHACL sh:" + constraint + " constraint");
+                }
+            }
+        }
+
+        private void readValueConstraints(Resource shape, String pathIri, boolean datatypePath) {
+            if (!objects(shape, shacl("flags")).isEmpty()) {
+                throw new OntologyImportException(
+                    "SHACL sh:flags for '" + pathIri + "' cannot be represented: "
+                        + "property constraint patterns carry no regex flags"
+                );
+            }
+            List<String> mapped = List.of(
+                "minCount", "maxCount", "pattern", "in", "minInclusive", "maxInclusive");
+            boolean present = false;
+            for (String name : mapped) {
+                if (!objects(shape, shacl(name)).isEmpty()) {
+                    present = true;
+                    break;
+                }
+            }
+            if (!present) {
+                return;
+            }
+            if (!datatypePath) {
+                for (String name : mapped) {
+                    List<Value> values = objects(shape, shacl(name));
+                    if (values.isEmpty()
+                        || (name.equals("minCount") && isZeroCount(values))
+                        || (name.equals("maxCount") && isUnboundedCount(values))) {
+                        continue;
+                    }
+                    recordUnsupported("SHACL sh:" + name + " constraint");
+                }
+                return;
+            }
+
+            Integer minCount = integerConstraint(shape, "minCount");
+            if (minCount != null && minCount < 0) {
+                throw new OntologyImportException(
+                    "SHACL sh:minCount for '" + pathIri + "' must not be negative: " + minCount
+                );
+            }
+            Integer maxCount = integerConstraint(shape, "maxCount");
+            List<String> patterns = patternConstraints(shape, pathIri);
+            List<String> enumValues = enumConstraint(shape, pathIri);
+            boolean unsatisfiable = enumValues != null && enumValues.isEmpty();
+            if (unsatisfiable) {
+                // sh:in () admits no value at all; there is no member list to store.
+                enumValues = null;
+            }
+            Object minInclusive = rangeConstraint(shape, "minInclusive");
+            Object maxInclusive = rangeConstraint(shape, "maxInclusive");
+
+            boolean required = minCount != null && minCount >= 1;
+            Integer effectiveMin = required && minCount > 1 ? minCount : null;
+            Integer effectiveMax = maxCount;
+            if (maxCount != null && maxCount < 0) {
+                effectiveMax = -1;
+            }
+            if (maxCount != null && maxCount == 0) {
+                // "no value allowed" has no representation in PropertyConstraints; importing it
+                // as unconstrained would silently accept values the source forbids.
+                throw new OntologyImportException(
+                    "SHACL sh:maxCount 0 for '" + pathIri + "' cannot be represented"
+                );
+            }
+            BigDecimal minValue = minInclusive instanceof BigDecimal value ? value : null;
+            BigDecimal maxValue = maxInclusive instanceof BigDecimal value ? value : null;
+            LocalDate minDate = minInclusive instanceof LocalDate value ? value : null;
+            LocalDate maxDate = maxInclusive instanceof LocalDate value ? value : null;
+
+            PropertyConstraints constraints = new PropertyConstraints(
+                required,
+                effectiveMin,
+                effectiveMax,
+                false,
+                enumValues,
+                patterns.isEmpty() ? null : patterns.get(0),
+                minValue,
+                maxValue,
+                minDate,
+                maxDate,
+                null,
+                patterns.size() <= 1 ? null : List.copyOf(patterns.subList(1, patterns.size())),
+                unsatisfiable
+            );
+            if (constraints.isEmpty()) {
+                return;
+            }
+            // Merging needs the property type (numeric enums compare by value, strings by
+            // exact text), which is only known once the property declaration is built.
+            shaclConstraintsByPropertyIri
+                .computeIfAbsent(pathIri, key -> new ArrayList<>())
+                .add(constraints);
+        }
+
+        private List<String> patternConstraints(Resource shape, String pathIri) {
+            List<Value> values = objects(shape, shacl("pattern"));
+            if (values.isEmpty()) {
+                return List.of();
+            }
+            List<String> patterns = new ArrayList<>(values.size());
+            for (Value value : values) {
+                if (!(value instanceof Literal literal)) {
+                    throw new OntologyImportException(
+                        "SHACL sh:pattern for '" + pathIri + "' must be a literal"
+                    );
+                }
+                String pattern = toJavaFullMatch(literal.getLabel());
+                requireValidRegex(pattern, pathIri);
+                patterns.add(pattern);
+            }
+            return List.copyOf(patterns);
+        }
+
+        /**
+         * SHACL {@code sh:pattern} is SPARQL REGEX and searches anywhere in the lexical
+         * form, while constraint execution uses {@link java.util.regex.Matcher#matches()}.
+         * The wrapper makes a match anywhere satisfy the full-match call, and keeps DOTALL
+         * scoped to the wrapper so the source pattern's {@code .} still refuses line breaks.
+         *
+         * <p>The source is translated to Java semantics first: XPath {@code $} anchors at the
+         * absolute end of the string, while Java {@code $} also matches before a trailing line
+         * terminator (which the wrapper suffix would then consume), and the XML Schema
+         * shorthand classes differ from Java's ASCII-oriented ones. Keeping the raw XPath text
+         * would widen or narrow the constraint.
+         */
+        private static String toJavaFullMatch(String pattern) {
+            return "(?s:.*)(?:" + translateXPathPattern(pattern) + ")(?s:.*)";
+        }
+
+        private static String translateXPathPattern(String pattern) {
+            StringBuilder translated = new StringBuilder(pattern.length() + 8);
+            boolean inClass = false;
+            for (int index = 0; index < pattern.length(); index++) {
+                char current = pattern.charAt(index);
+                if (current == '\\' && index + 1 < pattern.length()) {
+                    char escaped = pattern.charAt(++index);
+                    if (escaped == 'Q') {
+                        throw new OntologyImportException(
+                            "SHACL sh:pattern uses Java \\Q...\\E quoting, which is not "
+                                + "XPath regex: " + pattern);
+                    }
+                    switch (escaped) {
+                        case 'd' -> translated.append("\\p{Nd}");
+                        case 'D' -> translated.append("\\P{Nd}");
+                        case 's' -> translated.append(inClass ? " \\t\\n\\r" : "[ \\t\\n\\r]");
+                        case 'S' -> translated.append("[^ \\t\\n\\r]");
+                        case 'w' -> translated.append("[^\\p{P}\\p{Z}\\p{C}]");
+                        case 'W' -> translated.append("[\\p{P}\\p{Z}\\p{C}]");
+                        default -> translated.append('\\').append(escaped);
+                    }
+                    continue;
+                }
+                if (inClass) {
+                    if (current == '[') {
+                        throw new OntologyImportException(
+                            "SHACL sh:pattern uses a nested character class, which is not "
+                                + "XPath regex: " + pattern);
+                    }
+                    if (current == ']') {
+                        inClass = false;
+                    }
+                    translated.append(current);
+                    continue;
+                }
+                switch (current) {
+                    case '[' -> {
+                        inClass = true;
+                        translated.append(current);
+                    }
+                    case '$' -> translated.append("\\z");
+                    default -> translated.append(current);
+                }
+            }
+            return translated.toString();
+        }
+
+        private Integer integerConstraint(Resource shape, String name) {
+            List<Value> values = objects(shape, shacl(name));
+            if (values.isEmpty()) {
+                return null;
+            }
+            if (values.size() > 1) {
+                throw new OntologyImportException(
+                    "SHACL sh:" + name + " must have exactly one value"
+                );
+            }
+            if (!(values.get(0) instanceof Literal literal)) {
+                throw new OntologyImportException(
+                    "SHACL sh:" + name + " value must be a literal"
+                );
+            }
+            try {
+                int parsed = Integer.parseInt(literal.getLabel().strip());
+                if (parsed < -1) {
+                    throw new OntologyImportException(
+                        "SHACL sh:" + name + " value below -1 is invalid: " + parsed
+                    );
+                }
+                return parsed;
+            } catch (NumberFormatException exception) {
+                throw new OntologyImportException(
+                    "SHACL sh:" + name + " value is not an integer: " + literal.getLabel(),
+                    exception
+                );
+            }
+        }
+
+        /**
+         * The imported pattern is executed with Java full-match semantics, so a
+         * pattern Java cannot compile would otherwise become a broken constraint.
+         */
+        private static void requireValidRegex(String pattern, String pathIri) {
+            if (pattern == null) {
+                return;
+            }
+            try {
+                Pattern.compile(pattern);
+            } catch (PatternSyntaxException exception) {
+                throw new OntologyImportException(
+                    "SHACL sh:pattern for '" + pathIri + "' is not a valid regular expression: "
+                        + pattern,
+                    exception
+                );
+            }
+        }
+
+        /**
+         * Reads {@code sh:in}. Returns {@code null} when the constraint is absent and an
+         * empty list for {@code sh:in ()}, which admits no value (the caller turns that
+         * into the explicit unsatisfiable state). Members are stored as their exact
+         * lexical text; language-tagged members and members whose datatype contradicts
+         * the declared datatype cannot be represented and are rejected instead of being
+         * silently coerced.
+         */
+        private List<String> enumConstraint(Resource shape, String pathIri) {
+            List<Value> values = objects(shape, shacl("in"));
+            if (values.isEmpty()) {
+                return null;
+            }
+            if (values.size() > 1) {
+                throw new OntologyImportException(
+                    "SHACL sh:in must have exactly one list value"
+                );
+            }
+            RdfListWalker.ReadResult read = listWalker.read(values.get(0), "SHACL sh:in list");
+            if (!read.complete()) {
+                throw new OntologyImportException(
+                    "SHACL sh:in list is incomplete or cyclic"
+                );
+            }
+            OntologyPropertyType declared = shaclDatatypesByPropertyIri.get(pathIri);
+            String declaredDatatype = declaredDatatypeIri(shape, pathIri);
+            String memberDatatype = null;
+            List<String> members = new ArrayList<>(read.values().size());
+            for (Value member : read.values()) {
+                if (!(member instanceof Literal literal)) {
+                    throw new OntologyImportException(
+                        "SHACL sh:in member must be a literal: " + member
+                    );
+                }
+                if (literal.getLanguage().isPresent()) {
+                    throw new OntologyImportException(
+                        "SHACL sh:in member for '" + pathIri
+                            + "' is language-tagged and cannot be represented: " + member
+                    );
+                }
+                OntologyPropertyType current = enumMemberType(literal, pathIri);
+                String currentDatatype = literal.getDatatype() == null
+                    ? RdfVocabulary.XSD_NS + "string"
+                    : literal.getDatatype().stringValue();
+                // SHACL matches RDF terms exactly: collapsing xsd:decimal and xsd:double to a
+                // Java number would import a shape whose terms no value can ever satisfy.
+                if (declaredDatatype != null && !declaredDatatype.equals(currentDatatype)) {
+                    throw new OntologyImportException(
+                        "SHACL sh:in member for '" + pathIri + "' has datatype "
+                            + currentDatatype + " but the shape declares " + declaredDatatype
+                            + ": " + member
+                    );
+                }
+                if (memberDatatype == null) {
+                    memberDatatype = currentDatatype;
+                } else if (!memberDatatype.equals(currentDatatype)) {
+                    throw new OntologyImportException(
+                        "SHACL sh:in members for '" + pathIri
+                            + "' declare different datatypes: " + memberDatatype
+                            + " and " + currentDatatype
+                    );
+                }
+                if (declared != null && declared != current) {
+                    throw new OntologyImportException(
+                        "SHACL sh:in member for '" + pathIri + "' does not match the "
+                            + "declared datatype: " + member
+                    );
+                }
+                members.add(literal.getLabel());
+            }
+            shaclEnumChecksByPropertyIri
+                .computeIfAbsent(pathIri, key -> new ArrayList<>())
+                .add(new EnumDatatypeCheck(memberDatatype));
+            return List.copyOf(members);
+        }
+
+        /** The datatype the same property shape declares, so enum members compare RDF terms. */
+        private String declaredDatatypeIri(Resource shape, String pathIri) {
+            List<Value> values = objects(shape, shacl("datatype"));
+            if (values.isEmpty()) {
+                return null;
+            }
+            if (values.size() > 1) {
+                throw new OntologyImportException(
+                    "SHACL sh:datatype for '" + pathIri + "' must have exactly one value"
+                );
+            }
+            if (!(values.get(0) instanceof IRI datatype)) {
+                throw new OntologyImportException(
+                    "SHACL sh:datatype for '" + pathIri + "' must be an IRI"
+                );
+            }
+            return datatype.stringValue();
+        }
+
+        private OntologyPropertyType enumMemberType(Literal literal, String pathIri) {
+            IRI datatype = literal.getDatatype();
+            if (datatype == null) {
+                return OntologyPropertyType.STRING;
+            }
+            Optional<OntologyPropertyType> mapped =
+                RdfFormatValue.fromXsdDatatype(datatype.stringValue());
+            if (mapped.isEmpty()) {
+                throw new OntologyImportException(
+                    "SHACL sh:in member for '" + pathIri
+                        + "' has an unsupported datatype: " + literal
+                );
+            }
+            return mapped.get();
+        }
+
+        private Object rangeConstraint(Resource shape, String name) {
+            List<Value> values = objects(shape, shacl(name));
+            if (values.isEmpty()) {
+                return null;
+            }
+            if (values.size() > 1) {
+                throw new OntologyImportException(
+                    "SHACL sh:" + name + " must have exactly one value"
+                );
+            }
+            if (!(values.get(0) instanceof Literal literal)) {
+                throw new OntologyImportException(
+                    "SHACL sh:" + name + " value must be a literal"
+                );
+            }
+            IRI datatype = literal.getDatatype();
+            boolean date = datatype != null
+                && RdfFormatValue.fromXsdDatatype(datatype.stringValue())
+                    .filter(type -> type == OntologyPropertyType.DATE)
+                    .isPresent();
+            if (date) {
+                try {
+                    return LocalDate.parse(literal.getLabel().strip());
+                } catch (DateTimeParseException exception) {
+                    throw new OntologyImportException(
+                        "SHACL sh:" + name + " value is not an xsd:date: "
+                            + literal.getLabel(), exception
+                    );
+                }
+            }
+            try {
+                return new BigDecimal(literal.getLabel().strip());
+            } catch (NumberFormatException exception) {
+                throw new OntologyImportException(
+                    "SHACL sh:" + name + " value is not numeric: " + literal.getLabel(),
+                    exception
+                );
+            }
+        }
+
+        private boolean isZeroCount(List<Value> values) {
+            return values.stream().allMatch(value ->
+                value instanceof Literal literal && "0".equals(literal.getLabel().strip()));
+        }
+
+        private boolean isUnboundedCount(List<Value> values) {
+            return values.stream().allMatch(value ->
+                value instanceof Literal literal && "-1".equals(literal.getLabel().strip()));
+        }
+
+        private IRI shacl(String localName) {
+            return VALUE_FACTORY.createIRI(RdfVocabulary.SH_NS + localName);
+        }
+
+        // --------------------------------------------------------------
+        // Unsupported constructs
+        // --------------------------------------------------------------
+
+        private void collectUnsupportedConstructs() {
+            for (Statement statement : model) {
+                IRI predicate = statement.getPredicate();
+                String value = predicate.stringValue();
+
+                if (predicate.equals(OWL.IMPORTS)) {
+                    warnings.add(
+                        "UNSUPPORTED_CONSTRUCT: owl:imports <"
+                            + statement.getObject().stringValue() + "> is never followed."
+                    );
+                } else if (predicate.equals(OWL.INVERSEOF)) {
+                    recordUnsupported("owl:inverseOf");
+                } else if (predicate.equals(OWL.MINCARDINALITY)) {
+                    recordUnsupported("OWL restriction owl:minCardinality");
+                } else if (predicate.equals(OWL.MAXCARDINALITY)) {
+                    recordUnsupported("OWL restriction owl:maxCardinality");
+                } else if (predicate.equals(OWL.CARDINALITY)) {
+                    recordUnsupported("OWL restriction owl:cardinality");
+                } else if (predicate.equals(OWL.MINQUALIFIEDCARDINALITY)
+                    || predicate.equals(OWL.MAXQUALIFIEDCARDINALITY)
+                    || predicate.equals(OWL.QUALIFIEDCARDINALITY)) {
+                    recordUnsupported("OWL qualified cardinality restriction");
+                } else if (value.equals(RdfVocabulary.OWL_NS + "equivalentClass")
+                    || value.equals(RdfVocabulary.OWL_NS + "disjointWith")
+                    || value.equals(RdfVocabulary.OWL_NS + "complementOf")
+                    || value.equals(RdfVocabulary.OWL_NS + "oneOf")) {
+                    recordUnsupported("OWL class axiom " + RdfIriSupport.localName(value));
+                } else if (predicate.equals(shacl("sparql"))) {
+                    recordUnsupported("SHACL-SPARQL constraint");
+                } else if (predicate.equals(shacl("node"))) {
+                    if (!(statement.getObject() instanceof Resource shape)
+                        || !model.contains(shape, RDF.TYPE, shacl("NodeShape"))) {
+                        recordUnsupported("external SHACL sh:node shape reference");
+                    }
+                }
+            }
+            for (Statement statement : model.filter(null, RDF.TYPE, OWL.RESTRICTION)) {
+                recordUnsupported("OWL restriction (owl:Restriction)");
+            }
+            for (Statement statement : model.filter(null, RDF.TYPE, shacl("SPARQLConstraint"))) {
+                recordUnsupported("SHACL-SPARQL constraint");
+            }
+            if (!model.filter(null, shacl("qualifiedValueShape"), null).isEmpty()) {
+                recordUnsupported("SHACL qualified value shape");
+            }
+        }
+
+        private void recordUnsupported(String detail) {
+            unsupportedConstructs.merge(detail, 1, Integer::sum);
+        }
+
+        private void flushUnsupportedConstructs() {
+            for (Map.Entry<String, Integer> entry : unsupportedConstructs.entrySet()) {
+                String count = entry.getValue() > 1
+                    ? " (" + entry.getValue() + " occurrences)"
+                    : "";
+                warnings.add(
+                    "UNSUPPORTED_CONSTRUCT: " + entry.getKey() + count
+                        + "; not represented in the imported ontology."
+                );
+            }
+        }
+
+        // --------------------------------------------------------------
         // Shared property helpers
         // --------------------------------------------------------------
 
@@ -1160,28 +2407,58 @@ public final class OntologyRdfImporter {
                 );
             }
 
-            // The range is validated even when lg:valueType wins, so conflicting
-            // range declarations cannot hide behind the preferred field.
+            OntologyPropertyType rangeType = null;
+            if (!rangeIris.isEmpty()) {
+                String range = rangeIris.iterator().next();
+                Optional<OntologyPropertyType> mapped = RdfFormatValue.fromXsdDatatype(range);
+                if (mapped.isEmpty()) {
+                    warnings.add(
+                        "Property '" + iriString + "' has unsupported rdfs:range '" + range
+                            + "'; the declaration does not constrain the imported type."
+                    );
+                } else {
+                    rangeType = mapped.get();
+                    rangeDatatypeIrisByPropertyIri.put(iriString, range);
+                }
+            }
+
+            // Every type source is parsed and cross-checked: silent precedence would
+            // hide a contradiction such as rdfs:range xsd:string + sh:datatype xsd:integer.
+            OntologyPropertyType resolved = rangeType;
+            String resolvedBy = rangeType == null ? null : "rdfs:range";
             OntologyPropertyType extensionType = extensionPropertyType(subject, iriString);
             if (extensionType != null) {
-                return extensionType;
+                resolved = reconcileType(resolved, resolvedBy, extensionType, "lg:valueType", iriString);
+                resolvedBy = "lg:valueType";
+            }
+            OntologyPropertyType shaclType = shaclDatatypesByPropertyIri.get(iriString);
+            if (shaclType != null) {
+                resolved = reconcileType(resolved, resolvedBy, shaclType, "sh:datatype", iriString);
+            }
+            if (resolved != null) {
+                return resolved;
             }
             if (nonIriRange) {
                 warnings.add("Property '" + iriString + "' has a non-IRI rdfs:range; using STRING.");
             }
-            if (rangeIris.isEmpty()) {
-                return OntologyPropertyType.STRING;
+            return OntologyPropertyType.STRING;
+        }
+
+        private OntologyPropertyType reconcileType(
+            OntologyPropertyType resolved,
+            String resolvedBy,
+            OntologyPropertyType candidate,
+            String candidateBy,
+            String iriString
+        ) {
+            if (resolved == null || resolved == candidate) {
+                return candidate;
             }
-            String range = rangeIris.iterator().next();
-            Optional<OntologyPropertyType> mapped = RdfFormatValue.fromXsdDatatype(range);
-            if (mapped.isEmpty()) {
-                warnings.add(
-                    "Property '" + iriString + "' has unsupported rdfs:range '" + range
-                        + "'; using STRING."
-                );
-                return OntologyPropertyType.STRING;
-            }
-            return mapped.get();
+            throw new OntologyImportException(
+                "Property '" + iriString + "' declares conflicting types: "
+                    + resolvedBy + " implies " + resolved
+                    + " but " + candidateBy + " implies " + candidate
+            );
         }
 
         private OntologyPropertyType extensionPropertyType(Resource subject, String iriString) {
@@ -1222,12 +2499,323 @@ public final class OntologyRdfImporter {
             return parsed.get();
         }
 
+        private PropertyConstraints constraintsFor(
+            Resource subject,
+            String iriString,
+            OntologyPropertyType type
+        ) {
+            validateEnumDatatypes(iriString);
+            List<PropertyConstraints> shacl = shaclConstraintsByPropertyIri.get(iriString);
+            if (shacl != null && type == OntologyPropertyType.STRING) {
+                rejectPaddedStringEnums(shacl, iriString);
+            }
+            PropertyConstraints merged = extensionConstraints(subject, iriString, type);
+            if (shacl != null) {
+                for (PropertyConstraints constraints : shacl) {
+                    PropertyConstraints effective = dropRedundantShaclPatterns(
+                        constraints, merged == null ? List.of() : merged.patterns());
+                    if (effective.isEmpty()) {
+                        continue;
+                    }
+                    merged = PropertyConstraints.merge(merged, effective, type);
+                }
+            }
+            return merged;
+        }
+
+        /**
+         * The exporter writes every pattern twice: as the original Java pattern in the
+         * {@code lg:pattern} extension and, for portable ones, as an anchored
+         * {@code sh:pattern} that carries the same full-match meaning. Dropping the
+         * SHACL copy removes the duplicate without changing which values pass.
+         */
+        private static PropertyConstraints dropRedundantShaclPatterns(
+            PropertyConstraints constraints,
+            List<String> extensionPatterns
+        ) {
+            if (constraints.patterns().isEmpty() || extensionPatterns.isEmpty()) {
+                return constraints;
+            }
+            Set<String> redundant = new HashSet<>();
+            for (String pattern : extensionPatterns) {
+                // Only the portable subset can have an exported SHACL twin; translating other
+                // patterns would merge constraints that mean different things in the two
+                // regular-expression dialects (e.g. Java \w vs XPath \w).
+                if (!ShaclPatternPortability.isPortable(pattern)) {
+                    continue;
+                }
+                redundant.add(
+                    "(?s:.*)(?:^(" + translateXPathPattern(pattern) + ")\\z)(?s:.*)");
+            }
+            List<String> remaining = new ArrayList<>();
+            for (String pattern : constraints.patterns()) {
+                if (!redundant.contains(pattern)) {
+                    remaining.add(pattern);
+                }
+            }
+            return remaining.size() == constraints.patterns().size()
+                ? constraints
+                : constraints.withPatterns(remaining);
+        }
+
+        /**
+         * STRING scalars are trimmed before validation, so an RDF member such as {@code " a "}
+         * would silently admit {@code "a"} and change the source document's allowed set.
+         */
+        private void rejectPaddedStringEnums(
+            List<PropertyConstraints> shacl,
+            String iriString
+        ) {
+            for (PropertyConstraints constraints : shacl) {
+                if (constraints.enumValues() == null) {
+                    continue;
+                }
+                for (String value : constraints.enumValues()) {
+                    if (!value.equals(value.strip())) {
+                        throw new OntologyImportException(
+                            "SHACL sh:in member for '" + iriString + "' cannot be represented: "
+                                + "STRING values are trimmed at execution time, so '"
+                                + value + "' would also admit '" + value.strip() + "'"
+                        );
+                    }
+                }
+            }
+        }
+
+        /**
+         * SHACL matches RDF terms exactly, so an {@code sh:in} member is only compatible with
+         * the property when its datatype equals every datatype declared for that property,
+         * including declarations that live on a different property shape or on
+         * {@code rdfs:range}. Datatype information is collected across shapes, so a shape
+         * that declares only {@code sh:in} cannot dodge the check by omitting
+         * {@code sh:datatype}.
+         */
+        private void validateEnumDatatypes(String iriString) {
+            Set<String> shapeDatatypes = shaclDatatypeIrisByPropertyIri.get(iriString);
+            if (shapeDatatypes != null && shapeDatatypes.size() > 1) {
+                throw new OntologyImportException(
+                    "SHACL property shapes for '" + iriString
+                        + "' declare different RDF datatypes: " + shapeDatatypes
+                );
+            }
+            List<EnumDatatypeCheck> checks = shaclEnumChecksByPropertyIri.get(iriString);
+            if (checks == null) {
+                return;
+            }
+            Set<String> expected = new TreeSet<>();
+            if (shapeDatatypes != null) {
+                expected.addAll(shapeDatatypes);
+            }
+            String rangeDatatype = rangeDatatypeIrisByPropertyIri.get(iriString);
+            if (rangeDatatype != null) {
+                expected.add(rangeDatatype);
+            }
+            for (EnumDatatypeCheck check : checks) {
+                if (check.memberDatatype() == null) {
+                    continue;
+                }
+                for (String datatype : expected) {
+                    if (!datatype.equals(check.memberDatatype())) {
+                        throw new OntologyImportException(
+                            "SHACL sh:in member for '" + iriString + "' has datatype "
+                                + check.memberDatatype()
+                                + " but the property declares " + datatype
+                        );
+                    }
+                }
+            }
+        }
+
+        private record EnumDatatypeCheck(String memberDatatype) {
+        }
+
+        private PropertyConstraints extensionConstraints(
+            Resource subject,
+            String iriString,
+            OntologyPropertyType type
+        ) {
+            if (extensionNamespace == null) {
+                return null;
+            }
+            List<String> enumValues = extensionLiteralList(
+                subject, RdfVocabulary.ENUM_VALUE, iriString);
+            List<String> patterns = extensionLiteralList(
+                subject, RdfVocabulary.PATTERN, iriString);
+            if (patterns != null) {
+                for (String pattern : patterns) {
+                    requireValidRegex(pattern, iriString);
+                }
+            }
+            BigDecimal minValue = decimalExtension(
+                subject, RdfVocabulary.MIN_VALUE, iriString);
+            BigDecimal maxValue = decimalExtension(
+                subject, RdfVocabulary.MAX_VALUE, iriString);
+            LocalDate minDate = dateExtension(subject, RdfVocabulary.MIN_DATE, iriString);
+            LocalDate maxDate = dateExtension(subject, RdfVocabulary.MAX_DATE, iriString);
+            Object defaultValue = defaultValueExtension(subject, iriString, type);
+            boolean unsatisfiable = booleanExtension(
+                subject, RdfVocabulary.UNSATISFIABLE, iriString);
+            PropertyConstraints constraints = new PropertyConstraints(
+                booleanExtension(subject, RdfVocabulary.REQUIRED, iriString),
+                integerExtension(subject, RdfVocabulary.MIN_COUNT, iriString),
+                integerExtension(subject, RdfVocabulary.MAX_COUNT, iriString),
+                booleanExtension(subject, RdfVocabulary.UNIQUE, iriString),
+                enumValues,
+                patterns == null || patterns.isEmpty() ? null : patterns.get(0),
+                minValue,
+                maxValue,
+                minDate,
+                maxDate,
+                defaultValue,
+                patterns == null || patterns.size() <= 1
+                    ? null
+                    : List.copyOf(patterns.subList(1, patterns.size())),
+                unsatisfiable
+            );
+            return constraints.isEmpty() ? null : constraints;
+        }
+
+        private boolean booleanExtension(Resource subject, String localName, String iriString) {
+            List<Value> values = objects(subject, extensionIri(localName));
+            if (values.isEmpty()) {
+                return false;
+            }
+            if (values.size() > 1) {
+                throw new OntologyImportException(
+                    "Property '" + iriString + "' has multiple lg:" + localName + " values"
+                );
+            }
+            if (!(values.get(0) instanceof Literal literal)) {
+                throw new OntologyImportException(
+                    "Property '" + iriString + "' has a non-literal lg:" + localName + " value"
+                );
+            }
+            String lexical = literal.getLabel().strip().toLowerCase(Locale.ROOT);
+            if (lexical.equals("true") || lexical.equals("1")) {
+                return true;
+            }
+            if (lexical.equals("false") || lexical.equals("0")) {
+                return false;
+            }
+            throw new OntologyImportException(
+                "Property '" + iriString + "' has a non-boolean lg:" + localName + " value"
+            );
+        }
+
+        private Integer integerExtension(Resource subject, String localName, String iriString) {
+            List<Value> values = objects(subject, extensionIri(localName));
+            if (values.isEmpty()) {
+                return null;
+            }
+            if (values.size() > 1) {
+                throw new OntologyImportException(
+                    "Property '" + iriString + "' has multiple lg:" + localName + " values"
+                );
+            }
+            if (!(values.get(0) instanceof Literal literal)) {
+                throw new OntologyImportException(
+                    "Property '" + iriString + "' has a non-literal lg:" + localName + " value"
+                );
+            }
+            try {
+                return Integer.valueOf(literal.getLabel().strip());
+            } catch (NumberFormatException exception) {
+                throw new OntologyImportException(
+                    "Property '" + iriString + "' has a non-integer lg:" + localName + " value",
+                    exception
+                );
+            }
+        }
+
+        private BigDecimal decimalExtension(
+            Resource subject,
+            String localName,
+            String iriString
+        ) {
+            String lexical = singleLiteral(
+                subject, extensionIri(localName), "lg:" + localName + " of " + iriString);
+            if (lexical == null) {
+                return null;
+            }
+            try {
+                return new BigDecimal(lexical.strip());
+            } catch (NumberFormatException exception) {
+                throw new OntologyImportException(
+                    "Property '" + iriString + "' has a non-numeric lg:" + localName + " value",
+                    exception
+                );
+            }
+        }
+
+        private LocalDate dateExtension(Resource subject, String localName, String iriString) {
+            String lexical = singleLiteral(
+                subject, extensionIri(localName), "lg:" + localName + " of " + iriString);
+            if (lexical == null) {
+                return null;
+            }
+            try {
+                return LocalDate.parse(lexical.strip());
+            } catch (DateTimeParseException exception) {
+                throw new OntologyImportException(
+                    "Property '" + iriString + "' has a non-date lg:" + localName + " value",
+                    exception
+                );
+            }
+        }
+
+        private List<String> extensionLiteralList(
+            Resource subject,
+            String localName,
+            String iriString
+        ) {
+            List<Value> values = objects(subject, extensionIri(localName));
+            if (values.isEmpty()) {
+                return null;
+            }
+            List<String> result = new ArrayList<>(values.size());
+            for (Value value : values) {
+                if (!(value instanceof Literal literal)) {
+                    throw new OntologyImportException(
+                        "Property '" + iriString + "' has a non-literal lg:" + localName
+                            + " value"
+                    );
+                }
+                result.add(literal.getLabel());
+            }
+            return result;
+        }
+
+        private Object defaultValueExtension(
+            Resource subject,
+            String iriString,
+            OntologyPropertyType type
+        ) {
+            String lexical = singleLiteral(
+                subject,
+                extensionIri(RdfVocabulary.DEFAULT_VALUE),
+                "lg:defaultValue of " + iriString
+            );
+            if (lexical == null) {
+                return null;
+            }
+            try {
+                return AttributeValues.coerce(lexical, type);
+            } catch (IllegalArgumentException exception) {
+                throw new OntologyImportException(
+                    "Property '" + iriString + "' has an lg:defaultValue that does not match "
+                        + type,
+                    exception
+                );
+            }
+        }
+
         private void addDeclaration(
             PropertyKind kind,
             String ownerLabel,
             String propertyName,
             OntologyPropertyType type,
             String description,
+            PropertyConstraints constraints,
             SourceBinding sourceBinding
         ) {
             String ownerIdentity = identityOf(ownerLabel, kind + " owner");
@@ -1240,6 +2828,7 @@ public final class OntologyRdfImporter {
                 propertyName.strip(),
                 type,
                 normalize(description),
+                constraints,
                 sourceBinding
             );
 
@@ -1396,17 +2985,41 @@ public final class OntologyRdfImporter {
                 RDFS.COMMENT.stringValue(),
                 RDFS.DOMAIN.stringValue(),
                 RDFS.RANGE.stringValue(),
+                RDFS.SUBCLASSOF.stringValue(),
                 OWL.UNIONOF.stringValue(),
                 OWL.VERSIONINFO.stringValue(),
+                OWL.VERSIONIRI.stringValue(),
+                OWL.IMPORTS.stringValue(),
+                OWL.INVERSEOF.stringValue(),
+                OWL.MINCARDINALITY.stringValue(),
+                OWL.MAXCARDINALITY.stringValue(),
+                OWL.CARDINALITY.stringValue(),
+                OWL.MINQUALIFIEDCARDINALITY.stringValue(),
+                OWL.MAXQUALIFIEDCARDINALITY.stringValue(),
+                OWL.QUALIFIEDCARDINALITY.stringValue(),
                 RDF.FIRST.stringValue(),
                 RDF.REST.stringValue()
             ));
+            for (String local : List.of(
+                "targetClass", "property", "path", "datatype", "minCount", "maxCount",
+                "pattern", "in", "class", "nodeKind", "minInclusive", "maxInclusive",
+                "lessThan", "lessThanOrEquals", "hasValue", "qualifiedValueShape",
+                "qualifiedMinCount", "qualifiedMaxCount", "uniqueLang", "minLength",
+                "maxLength", "languageIn", "equals", "disjoint", "closed",
+                "ignoredProperties", "node", "or", "and", "not", "xone", "sparql")) {
+                recognizedPredicates.add(RdfVocabulary.SH_NS + local);
+            }
             Set<String> recognizedTypes = new HashSet<>(Set.of(
                 OWL.CLASS.stringValue(),
                 RDFS.CLASS.stringValue(),
                 OWL.OBJECTPROPERTY.stringValue(),
+                OWL.SYMMETRICPROPERTY.stringValue(),
                 OWL.DATATYPEPROPERTY.stringValue(),
-                OWL.ONTOLOGY.stringValue()
+                OWL.RESTRICTION.stringValue(),
+                OWL.ONTOLOGY.stringValue(),
+                RdfVocabulary.SH_NS + "NodeShape",
+                RdfVocabulary.SH_NS + "PropertyShape",
+                RdfVocabulary.SH_NS + "SPARQLConstraint"
             ));
             if (extensionNamespace != null) {
                 for (String local : List.of(
@@ -1425,13 +3038,46 @@ public final class OntologyRdfImporter {
                     RdfVocabulary.REF_COLUMN,
                     RdfVocabulary.NULLABLE,
                     RdfVocabulary.DEFINITION_HASH,
-                    RdfVocabulary.VERSION
+                    RdfVocabulary.VERSION,
+                    RdfVocabulary.ABSTRACT,
+                    RdfVocabulary.DIRECTIONALITY,
+                    RdfVocabulary.DOMAIN_TYPE,
+                    RdfVocabulary.RANGE_TYPE,
+                    RdfVocabulary.ROLE,
+                    RdfVocabulary.ROLE_NAME,
+                    RdfVocabulary.ALLOWED_TYPE,
+                    RdfVocabulary.CARDINALITY,
+                    RdfVocabulary.KEY_ROLE,
+                    RdfVocabulary.PER_TIME_POINT,
+                    RdfVocabulary.TEMPORAL_PROFILE,
+                    RdfVocabulary.KIND,
+                    RdfVocabulary.VALIDITY,
+                    RdfVocabulary.VALIDITY_SOURCE,
+                    RdfVocabulary.DEFAULT_PRECISION,
+                    RdfVocabulary.OPEN_ENDED_ALLOWED,
+                    RdfVocabulary.UNKNOWN_ALLOWED,
+                    RdfVocabulary.DOCUMENT_TYPE,
+                    RdfVocabulary.CONFLICT_POLICY,
+                    RdfVocabulary.MIN_COUNT,
+                    RdfVocabulary.MAX_COUNT,
+                    RdfVocabulary.REQUIRED,
+                    RdfVocabulary.UNIQUE,
+                    RdfVocabulary.ENUM_VALUE,
+                    RdfVocabulary.PATTERN,
+                    RdfVocabulary.MIN_VALUE,
+                    RdfVocabulary.MAX_VALUE,
+                    RdfVocabulary.MIN_DATE,
+                    RdfVocabulary.MAX_DATE,
+                    RdfVocabulary.DEFAULT_VALUE
                 )) {
                     recognizedPredicates.add(extensionIri(local).stringValue());
                 }
                 recognizedTypes.add(extensionIri(RdfVocabulary.RELATION_ATTRIBUTE_TYPE).stringValue());
                 recognizedTypes.add(extensionIri(RdfVocabulary.SOURCE_BINDING_TYPE).stringValue());
                 recognizedTypes.add(extensionIri(RdfVocabulary.RELATION_PATTERN_TYPE).stringValue());
+                recognizedTypes.add(extensionIri(RdfVocabulary.ROLE_TYPE).stringValue());
+                recognizedTypes.add(extensionIri(RdfVocabulary.CARDINALITY_TYPE).stringValue());
+                recognizedTypes.add(extensionIri(RdfVocabulary.TEMPORAL_PROFILE_TYPE).stringValue());
             }
 
             for (Statement statement : model) {
@@ -1485,7 +3131,9 @@ public final class OntologyRdfImporter {
                     info.label(),
                     info.description(),
                     propertiesFor(PropertyKind.ENTITY, identity),
-                    info.binding()
+                    info.binding(),
+                    parentsByClassIri.getOrDefault(info.iri(), List.of()),
+                    abstractByClassIri.getOrDefault(info.iri(), false)
                 ));
             }
             result.sort(Comparator.comparing(OntologyEntityType::identityId));
@@ -1504,7 +3152,8 @@ public final class OntologyRdfImporter {
                     info.description(),
                     patterns,
                     propertiesFor(PropertyKind.RELATION, identity),
-                    info.binding()
+                    info.binding(),
+                    contractsByRelationIri.get(info.iri())
                 ));
             }
             result.sort(Comparator.comparing(OntologyRelationType::identityId));
@@ -1522,6 +3171,7 @@ public final class OntologyRdfImporter {
                     declaration.displayName(),
                     declaration.type(),
                     declaration.description(),
+                    declaration.constraints(),
                     declaration.sourceBinding()
                 ));
             }

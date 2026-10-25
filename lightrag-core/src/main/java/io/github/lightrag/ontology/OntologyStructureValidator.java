@@ -184,7 +184,154 @@ public final class OntologyStructureValidator {
                     "Reserved property '" + id + "' is declared on " + ownerKind + " '" + ownerId
                         + "' and is not materialized");
             }
+            validateConstraints(ownerKind, ownerId, property, errors);
         }
+    }
+
+    private static void validateConstraints(
+        String ownerKind,
+        String ownerId,
+        OntologyProperty property,
+        List<String> errors
+    ) {
+        PropertyConstraints constraints = property.constraints();
+        if (constraints == null) {
+            return;
+        }
+        String label = ownerKind + " '" + ownerId + "' property '" + property.identityId() + "'";
+        try {
+            constraints.validateRegex();
+        } catch (IllegalArgumentException exception) {
+            errors.add(label + ": " + exception.getMessage());
+            return;
+        }
+
+        if (constraints.unique() && property.type() == OntologyPropertyType.LIST) {
+            throw new TemporalValidationException(
+                TemporalDiagnostics.UNSUPPORTED_CONSTRAINT,
+                label + ": unique constraints are not supported on LIST properties"
+            );
+        }
+        if (constraints.minCount() != null && constraints.minCount() < 0) {
+            errors.add(label + ": minCount must not be negative");
+        }
+        if (constraints.maxCount() != null
+            && constraints.maxCount() != -1
+            && constraints.maxCount() < 1) {
+            errors.add(label + ": maxCount must be at least 1 or -1");
+        }
+        if (constraints.minCount() != null
+            && constraints.maxCount() != null
+            && constraints.maxCount() != -1
+            && constraints.minCount() > constraints.maxCount()) {
+            errors.add(label + ": minCount exceeds maxCount");
+        }
+        boolean minImpliesRequired = constraints.minCount() != null && constraints.minCount() > 0;
+        if (constraints.required() != minImpliesRequired && constraints.minCount() != null) {
+            errors.add(label + ": required and minCount disagree");
+        }
+        if (property.type() != OntologyPropertyType.LIST) {
+            if (constraints.minCount() != null && constraints.minCount() > 1) {
+                errors.add(label + ": scalar properties allow minCount 0 or 1");
+            }
+            if (constraints.maxCount() != null && constraints.maxCount() != 1) {
+                errors.add(label + ": scalar properties allow maxCount 1 only");
+            }
+        }
+
+        validateEnum(property, constraints, label, errors);
+        validateRegexType(property, constraints, label, errors);
+        validateRanges(property, constraints, label, errors);
+        validateDefault(property, constraints, label, errors);
+    }
+
+    private static void validateEnum(
+        OntologyProperty property,
+        PropertyConstraints constraints,
+        String label,
+        List<String> errors
+    ) {
+        if (constraints.unsatisfiable()) {
+            errors.add(
+                label + ": declarations contradict each other (disjoint enums or an explicitly "
+                    + "unsatisfiable constraint); no value can satisfy them"
+            );
+            return;
+        }
+        if (constraints.enumValues() == null) {
+            return;
+        }
+        for (String value : constraints.enumValues()) {
+            if (property.type() == OntologyPropertyType.LIST) {
+                continue;
+            }
+            try {
+                AttributeValues.coerce(value, property.type());
+            } catch (IllegalArgumentException exception) {
+                errors.add(label + ": enum value '" + value + "' does not match type "
+                    + property.type().name());
+            }
+        }
+    }
+
+    private static void validateRegexType(
+        OntologyProperty property,
+        PropertyConstraints constraints,
+        String label,
+        List<String> errors
+    ) {
+        if (!constraints.patterns().isEmpty()
+            && property.type() != OntologyPropertyType.STRING
+            && property.type() != OntologyPropertyType.LIST) {
+            errors.add(label + ": regex constraints apply to STRING or LIST properties only");
+        }
+    }
+
+    private static void validateRanges(
+        OntologyProperty property,
+        PropertyConstraints constraints,
+        String label,
+        List<String> errors
+    ) {
+        boolean numeric = property.type() == OntologyPropertyType.INTEGER
+            || property.type() == OntologyPropertyType.FLOAT;
+        boolean date = property.type() == OntologyPropertyType.DATE;
+        if (!numeric && (constraints.minValue() != null || constraints.maxValue() != null)) {
+            errors.add(label + ": numeric bounds apply to INTEGER or FLOAT properties only");
+        }
+        if (!date && (constraints.minDate() != null || constraints.maxDate() != null)) {
+            errors.add(label + ": date bounds apply to DATE properties only");
+        }
+        if (constraints.minValue() != null
+            && constraints.maxValue() != null
+            && constraints.minValue().compareTo(constraints.maxValue()) > 0) {
+            errors.add(label + ": minimum exceeds maximum");
+        }
+        if (constraints.minDate() != null
+            && constraints.maxDate() != null
+            && constraints.minDate().isAfter(constraints.maxDate())) {
+            errors.add(label + ": minimum date exceeds maximum date");
+        }
+    }
+
+    private static void validateDefault(
+        OntologyProperty property,
+        PropertyConstraints constraints,
+        String label,
+        List<String> errors
+    ) {
+        if (constraints.defaultValue() == null) {
+            return;
+        }
+        Object coerced;
+        try {
+            coerced = AttributeValues.coerce(constraints.defaultValue(), property.type());
+        } catch (IllegalArgumentException exception) {
+            errors.add(label + ": default value does not match type " + property.type().name());
+            return;
+        }
+        PropertyConstraintValidator.violation(property, coerced)
+            .ifPresent(violation -> errors.add(label + ": default value violates constraints: " + violation));
     }
 
     private static void validatePatterns(

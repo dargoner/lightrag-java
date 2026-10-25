@@ -22,6 +22,12 @@ import io.github.lightrag.storage.TaskDocumentStore;
 import io.github.lightrag.storage.TaskStageStore;
 import io.github.lightrag.storage.TaskStore;
 import io.github.lightrag.storage.VectorStore;
+import io.github.lightrag.temporal.DocumentValidityStore;
+import io.github.lightrag.temporal.RelationAssertionStore;
+import io.github.lightrag.temporal.RelationProjectionOutbox;
+import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.TemporalGraphView;
+import io.github.lightrag.temporal.projection.DefaultTemporalGraphView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -73,6 +79,10 @@ public final class PostgresStorageProvider implements AtomicStorageProvider, Aut
     private final VectorStore lockedVectorStore;
     private final DocumentGraphSnapshotStore documentGraphSnapshotStore;
     private final DocumentGraphJournalStore documentGraphJournalStore;
+    private final RelationAssertionStore relationAssertionStore;
+    private final DocumentValidityStore documentValidityStore;
+    private final RelationProjectionOutbox relationProjectionOutbox;
+    private final RelationProjectionStore relationProjectionStore;
     private final java.util.Set<String> trackedDocumentGraphIds;
     private final PostgresStorageConfig config;
     private final String workspaceId;
@@ -205,6 +215,10 @@ public final class PostgresStorageProvider implements AtomicStorageProvider, Aut
                 new PostgresDocumentGraphJournalStore(jdbcDataSource, resolvedConfig, this.workspaceId),
                 trackedDocumentGraphIds
             );
+            this.relationAssertionStore = new PostgresRelationAssertionStore(jdbcDataSource, resolvedConfig);
+            this.documentValidityStore = new PostgresDocumentValidityStore(jdbcDataSource, resolvedConfig);
+            this.relationProjectionOutbox = new PostgresRelationProjectionOutbox(jdbcDataSource, resolvedConfig);
+            this.relationProjectionStore = new PostgresRelationProjectionStore(jdbcDataSource, resolvedConfig);
             this.lockedDocumentStatusStore = new LockedDocumentStatusStore(documentStatusStore);
             this.lockedTaskStore = new LockedTaskStore(taskStore);
             this.lockedTaskStageStore = new LockedTaskStageStore(taskStageStore);
@@ -284,6 +298,39 @@ public final class PostgresStorageProvider implements AtomicStorageProvider, Aut
     @Override
     public DocumentGraphJournalStore documentGraphJournalStore() {
         return documentGraphJournalStore;
+    }
+
+    @Override
+    public TemporalGraphView temporalGraphView(String workspaceId) {
+        new WorkspaceScope(Objects.requireNonNull(workspaceId, "workspaceId"));
+        return new DefaultTemporalGraphView(
+            relationProjectionStore,
+            relationAssertionStore,
+            documentValidityStore,
+            java.time.Instant::now,
+            null,
+            relationProjectionOutbox
+        );
+    }
+
+    @Override
+    public RelationAssertionStore relationAssertionStore() {
+        return relationAssertionStore;
+    }
+
+    @Override
+    public DocumentValidityStore documentValidityStore() {
+        return documentValidityStore;
+    }
+
+    @Override
+    public RelationProjectionOutbox relationProjectionOutbox() {
+        return relationProjectionOutbox;
+    }
+
+    @Override
+    public RelationProjectionStore relationProjectionStore() {
+        return relationProjectionStore;
     }
 
     @Override
@@ -467,6 +514,18 @@ public final class PostgresStorageProvider implements AtomicStorageProvider, Aut
     }
 
     private void truncateAll(Connection connection) throws SQLException {
+        deleteWorkspaceRows(connection, "relation_edge_projection");
+        deleteWorkspaceRows(connection, "relation_projection_outbox");
+        deleteWorkspaceRows(connection, "document_provision_validity");
+        deleteWorkspaceRows(connection, "document_lifecycle_event");
+        deleteWorkspaceRows(connection, "document_validity");
+        deleteWorkspaceRows(connection, "alias_version");
+        deleteWorkspaceRows(connection, "entity_alias_map");
+        deleteWorkspaceRows(connection, "relation_assertion_evidence");
+        deleteWorkspaceRows(connection, "relation_assertion_participant");
+        deleteWorkspaceRows(connection, "assertion_cardinality_guard");
+        deleteWorkspaceRows(connection, "assertion_supersede_link");
+        deleteWorkspaceRows(connection, "relation_assertion");
         deleteWorkspaceRows(connection, "entity_chunks");
         deleteWorkspaceRows(connection, "entity_aliases");
         deleteWorkspaceRows(connection, "relations");

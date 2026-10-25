@@ -7,6 +7,8 @@ import io.github.lightrag.storage.ChunkStore;
 import io.github.lightrag.storage.GraphStore;
 import io.github.lightrag.storage.OneShotRetrievalStore;
 import io.github.lightrag.storage.StorageProvider;
+import io.github.lightrag.temporal.TemporalGraphView;
+import io.github.lightrag.temporal.TemporalQuerySpec;
 import io.github.lightrag.text.QueryLogSignatures;
 import io.github.lightrag.types.Chunk;
 import io.github.lightrag.types.Entity;
@@ -34,6 +36,7 @@ public final class GlobalQueryStrategy implements QueryStrategy {
     private final ContextAssembler contextAssembler;
     private final ParentChunkExpander parentChunkExpander;
     private final QueryBudgeting budgeting;
+    private final String workspaceId;
 
     public GlobalQueryStrategy(
         EmbeddingModel embeddingModel,
@@ -41,11 +44,22 @@ public final class GlobalQueryStrategy implements QueryStrategy {
         ContextAssembler contextAssembler,
         TokenCounter tokenCounter
     ) {
+        this(embeddingModel, storageProvider, contextAssembler, tokenCounter, null);
+    }
+
+    public GlobalQueryStrategy(
+        EmbeddingModel embeddingModel,
+        StorageProvider storageProvider,
+        ContextAssembler contextAssembler,
+        TokenCounter tokenCounter,
+        String workspaceId
+    ) {
         this.embeddingModel = Objects.requireNonNull(embeddingModel, "embeddingModel");
         this.storageProvider = Objects.requireNonNull(storageProvider, "storageProvider");
         this.contextAssembler = Objects.requireNonNull(contextAssembler, "contextAssembler");
         this.parentChunkExpander = new ParentChunkExpander(storageProvider.chunkStore());
         this.budgeting = new QueryBudgeting(tokenCounter);
+        this.workspaceId = workspaceId == null || workspaceId.isBlank() ? null : workspaceId.strip();
     }
 
     @Override
@@ -77,17 +91,22 @@ public final class GlobalQueryStrategy implements QueryStrategy {
         var vectorSearchMs = elapsedMillis(vectorSearchStartedAt);
 
         var graphStartedAt = System.nanoTime();
-        var retrieval = retrieveGlobal(relationMatches, relationScores);
+        var retrieval = retrieveGlobal(query, relationMatches, relationScores);
         var matchedRelations = budgeting.limitRelations(retrieval.result().relations(), query.maxRelationTokens());
         var matchedEntities = budgeting.limitEntities(retrieval.result().entities(), query.maxEntityTokens());
         var graphMs = elapsedMillis(graphStartedAt);
         var chunkStartedAt = System.nanoTime();
-        var matchedChunks = QueryMetadataFilterSupport.expandAndFilter(metadataPlan,
-            retrieval.result().chunks().isEmpty()
-                ? selectKgChunks(matchedRelations, query, queryVector)
-                : retainChunks(retrieval.result().chunks(), matchedRelations),
-            parentChunkExpander,
-            query.chunkTopK()
+        var matchedChunks = TemporalQuerySupport.filterChunksByDocumentValidity(
+            storageProvider,
+            workspaceId,
+            query.temporal(),
+            QueryMetadataFilterSupport.expandAndFilter(metadataPlan,
+                retrieval.result().chunks().isEmpty()
+                    ? selectKgChunks(matchedRelations, query, queryVector)
+                    : retainChunks(retrieval.result().chunks(), matchedRelations),
+                parentChunkExpander,
+                query.chunkTopK()
+            )
         );
         var chunkMs = elapsedMillis(chunkStartedAt);
 
@@ -129,11 +148,22 @@ public final class GlobalQueryStrategy implements QueryStrategy {
     }
 
     private GlobalRetrieval retrieveGlobal(
+        QueryRequest query,
         List<io.github.lightrag.storage.VectorStore.VectorMatch> relationMatches,
         LinkedHashMap<String, Double> relationScores
     ) {
+        var temporal = query.temporal();
+        var temporalActive = !temporal.disablesAllFilters();
         if (storageProvider instanceof OneShotRetrievalStore oneShotRetrievalStore) {
-            return new GlobalRetrieval(oneShotRetrievalStore.retrieveGlobal(relationMatches), true);
+            if (!temporalActive) {
+                return new GlobalRetrieval(oneShotRetrievalStore.retrieveGlobal(relationMatches), true);
+            }
+            if (oneShotRetrievalStore.supportsTemporalRetrieval()) {
+                return new GlobalRetrieval(oneShotRetrievalStore.retrieveGlobal(relationMatches, temporal), true);
+            }
+        }
+        if (temporalActive) {
+            return new GlobalRetrieval(retrieveTemporalGlobal(query, temporal, relationScores), false);
         }
 
         var matchedRelations = storageProvider.graphStore().loadRelations(List.copyOf(relationScores.keySet())).stream()
@@ -152,6 +182,62 @@ public final class GlobalQueryStrategy implements QueryStrategy {
             .sorted(scoreOrder(ScoredEntity::score, ScoredEntity::entityId))
             .toList();
         return new GlobalRetrieval(new OneShotRetrievalStore.GlobalRetrievalResult(matchedEntities, matchedRelations, List.of()), false);
+    }
+
+    /**
+     * Keeps only vector-recalled edges the temporal view still exposes, then loads their graph
+     * records. Edges that only exist in the assertion layer are emitted from the view itself.
+     */
+    private OneShotRetrievalStore.GlobalRetrievalResult retrieveTemporalGlobal(
+        QueryRequest query,
+        TemporalQuerySpec spec,
+        LinkedHashMap<String, Double> relationScores
+    ) {
+        var workspace = TemporalQuerySupport.requireWorkspace(workspaceId, "global query");
+        var view = TemporalQuerySupport.graphView(storageProvider, workspace, "global query");
+        var selectedEdges = new LinkedHashMap<String, TemporalGraphView.EdgeTemporalView>();
+        for (var relationId : List.copyOf(relationScores.keySet())) {
+            view.edgeView(workspace, relationId, spec)
+                .ifPresent(edge -> selectedEdges.put(relationId, edge));
+        }
+        var recordsById = storageProvider.graphStore().loadRelations(List.copyOf(selectedEdges.keySet())).stream()
+            .collect(java.util.stream.Collectors.toMap(GraphStore.RelationRecord::id, record -> record, (left, right) -> left));
+        var entityScores = new LinkedHashMap<String, Double>();
+        var matchedRelations = selectedEdges.values().stream()
+            .map(edge -> {
+                var score = relationScores.getOrDefault(edge.edgeId(), 0.0d);
+                entityScores.merge(edge.srcId(), score, Math::max);
+                entityScores.merge(edge.tgtId(), score, Math::max);
+                var relation = recordsById.containsKey(edge.edgeId())
+                    ? toRelation(recordsById.get(edge.edgeId()))
+                    : toTemporalRelation(edge);
+                return new ScoredRelation(edge.edgeId(), relation, score);
+            })
+            .sorted(scoreOrder(ScoredRelation::score, ScoredRelation::relationId))
+            .toList();
+        var matchedEntities = storageProvider.graphStore().loadEntities(List.copyOf(entityScores.keySet())).stream()
+            .map(entity -> new ScoredEntity(entity.id(), toEntity(entity), entityScores.getOrDefault(entity.id(), 0.0d)))
+            .sorted(scoreOrder(ScoredEntity::score, ScoredEntity::entityId))
+            .toList();
+        return new OneShotRetrievalStore.GlobalRetrievalResult(matchedEntities, matchedRelations, List.of());
+    }
+
+    private static Relation toTemporalRelation(TemporalGraphView.EdgeTemporalView edge) {
+        return new Relation(
+            edge.edgeId(),
+            edge.srcId(),
+            edge.tgtId(),
+            edge.relationType(),
+            "",
+            edge.weight(),
+            "",
+            "",
+            Map.of(
+                "temporal.relationType", edge.relationType(),
+                "temporal.status", edge.status().name(),
+                "temporal.assertionIds", edge.assertionIds()
+            )
+        );
     }
 
     private record GlobalRetrieval(OneShotRetrievalStore.GlobalRetrievalResult result, boolean oneShotUsed) {

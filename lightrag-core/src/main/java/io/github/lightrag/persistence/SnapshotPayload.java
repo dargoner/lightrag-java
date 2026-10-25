@@ -9,6 +9,7 @@ import io.github.lightrag.storage.DocumentStatusStore;
 import io.github.lightrag.storage.GraphStore;
 import io.github.lightrag.storage.SnapshotStore;
 import io.github.lightrag.storage.VectorStore;
+import io.github.lightrag.temporal.TemporalSnapshot;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,7 +26,8 @@ public record SnapshotPayload(
     List<DocumentGraphSnapshotStore.DocumentGraphSnapshot> documentGraphSnapshots,
     List<DocumentGraphSnapshotStore.ChunkGraphSnapshot> chunkGraphSnapshots,
     List<DocumentGraphJournalStore.DocumentGraphJournal> documentGraphJournals,
-    List<DocumentGraphJournalStore.ChunkGraphJournal> chunkGraphJournals
+    List<DocumentGraphJournalStore.ChunkGraphJournal> chunkGraphJournals,
+    Map<String, TemporalSnapshot> temporalStates
 ) {
     public SnapshotPayload {
         documents = List.copyOf(Objects.requireNonNull(documents, "documents"));
@@ -43,6 +45,43 @@ public record SnapshotPayload(
             copy.put(entry.getKey(), List.copyOf(entry.getValue()));
         }
         vectors = Map.copyOf(copy);
+        if (temporalStates == null || temporalStates.isEmpty()) {
+            temporalStates = Map.of();
+        } else {
+            var states = new LinkedHashMap<String, TemporalSnapshot>();
+            temporalStates.forEach((workspaceId, state) -> states.put(
+                Objects.requireNonNull(workspaceId, "workspaceId"),
+                Objects.requireNonNull(state, "temporalState")
+            ));
+            temporalStates = Map.copyOf(states);
+        }
+    }
+
+    public SnapshotPayload(
+        List<DocumentStore.DocumentRecord> documents,
+        List<ChunkStore.ChunkRecord> chunks,
+        List<GraphStore.EntityRecord> entities,
+        List<GraphStore.RelationRecord> relations,
+        Map<String, List<VectorStore.VectorRecord>> vectors,
+        List<DocumentStatusStore.StatusRecord> documentStatuses,
+        List<DocumentGraphSnapshotStore.DocumentGraphSnapshot> documentGraphSnapshots,
+        List<DocumentGraphSnapshotStore.ChunkGraphSnapshot> chunkGraphSnapshots,
+        List<DocumentGraphJournalStore.DocumentGraphJournal> documentGraphJournals,
+        List<DocumentGraphJournalStore.ChunkGraphJournal> chunkGraphJournals
+    ) {
+        this(
+            documents,
+            chunks,
+            entities,
+            relations,
+            vectors,
+            documentStatuses,
+            documentGraphSnapshots,
+            chunkGraphSnapshots,
+            documentGraphJournals,
+            chunkGraphJournals,
+            Map.of()
+        );
     }
 
     public static SnapshotPayload fromSnapshot(SnapshotStore.Snapshot snapshot) {
@@ -57,7 +96,8 @@ public record SnapshotPayload(
             source.documentGraphSnapshots(),
             source.chunkGraphSnapshots(),
             source.documentGraphJournals(),
-            source.chunkGraphJournals()
+            source.chunkGraphJournals(),
+            source.temporalStates()
         );
     }
 
@@ -72,7 +112,8 @@ public record SnapshotPayload(
             documentGraphSnapshots,
             chunkGraphSnapshots.stream().map(SnapshotPayload::canonicalChunkGraph).toList(),
             documentGraphJournals,
-            chunkGraphJournals
+            chunkGraphJournals,
+            temporalStates
         );
     }
 

@@ -11,6 +11,7 @@ import io.github.lightrag.indexing.GraphVectorIndexer;
 import io.github.lightrag.indexing.IndexingProgressListener;
 import io.github.lightrag.indexing.IndexingPipeline;
 import io.github.lightrag.indexing.StorageSnapshots;
+import io.github.lightrag.indexing.TemporalStateSupport;
 import io.github.lightrag.indexing.refinement.ExtractionRefinementOptions;
 import io.github.lightrag.model.CachedChatModel;
 import io.github.lightrag.model.ChatModel;
@@ -639,7 +640,7 @@ public final class LightRag implements AutoCloseable {
 
     public QueryResult query(String workspaceId, QueryRequest request) {
         var scope = resolveScope(workspaceId);
-        return newQueryEngine(resolveProvider(scope)).query(request);
+        return newQueryEngine(resolveProvider(scope), scope.workspaceId()).query(request);
     }
 
     /**
@@ -670,7 +671,7 @@ public final class LightRag implements AutoCloseable {
             config.workspaceStorageProvider().forWorkspaces(scopes),
             "workspaceStorageProvider.forWorkspaces"
         );
-        return newQueryEngine(provider).query(request);
+        return newQueryEngine(provider, singleWorkspaceOrNull(normalized)).query(request);
     }
 
     /**
@@ -698,12 +699,16 @@ public final class LightRag implements AutoCloseable {
             config.workspaceStorageProvider().forWorkspaces(scopes),
             "workspaceStorageProvider.forWorkspaces"
         );
-        return newQueryEngine(provider).queryStructured(request);
+        return newQueryEngine(provider, singleWorkspaceOrNull(normalized)).queryStructured(request);
     }
 
     public StructuredQueryResult queryStructured(String workspaceId, QueryRequest request) {
         var scope = resolveScope(workspaceId);
-        return newQueryEngine(resolveProvider(scope)).queryStructured(request);
+        return newQueryEngine(resolveProvider(scope), scope.workspaceId()).queryStructured(request);
+    }
+
+    private static String singleWorkspaceOrNull(Set<String> workspaceIds) {
+        return workspaceIds.size() == 1 ? workspaceIds.iterator().next() : null;
     }
 
     public DocumentProcessingStatus getDocumentStatus(String workspaceId, String documentId) {
@@ -989,7 +994,10 @@ public final class LightRag implements AutoCloseable {
         var scope = resolveScope(workspaceId);
         var snapshotPath = Objects.requireNonNull(path, "path");
         runInWorkspace(scope, storageProvider -> {
-            storageProvider.snapshotStore().save(snapshotPath, StorageSnapshots.capture(storageProvider));
+            storageProvider.snapshotStore().save(
+                snapshotPath,
+                StorageSnapshots.capture(storageProvider, scope.workspaceId())
+            );
             return null;
         });
     }
@@ -998,7 +1006,9 @@ public final class LightRag implements AutoCloseable {
         var scope = resolveScope(workspaceId);
         var snapshotPath = Objects.requireNonNull(path, "path");
         runInWorkspace(scope, storageProvider -> {
-            storageProvider.restore(storageProvider.snapshotStore().load(snapshotPath));
+            var snapshot = storageProvider.snapshotStore().load(snapshotPath);
+            storageProvider.restore(snapshot);
+            TemporalStateSupport.restoreImported(storageProvider, scope.workspaceId(), snapshot);
             graphExtractionOptionsProvider.markOntologyDirty(scope);
             return null;
         });
@@ -1128,7 +1138,9 @@ public final class LightRag implements AutoCloseable {
 
     private SnapshotStore.Snapshot captureContentSnapshot(String workspaceId) {
         var scope = resolveScope(workspaceId);
-        return runInWorkspace(scope, storageProvider -> withoutVectors(StorageSnapshots.capture(storageProvider)));
+        return runInWorkspace(scope, storageProvider ->
+            withoutVectors(StorageSnapshots.capture(storageProvider, scope.workspaceId()))
+        );
     }
 
     private void importSnapshot(String workspaceId, SnapshotStore.Snapshot snapshot, IndexingProgressListener progressListener) {
@@ -1159,6 +1171,7 @@ public final class LightRag implements AutoCloseable {
     ) {
         progressListener.onStageStarted(TaskStage.SNAPSHOT_LOADING, "restoring workspace content from import");
         storageProvider.restore(snapshot);
+        TemporalStateSupport.restoreImported(storageProvider, scope.workspaceId(), snapshot);
         graphExtractionOptionsProvider.markOntologyDirty(scope);
         progressListener.onStageSucceeded(
             TaskStage.SNAPSHOT_LOADING,
@@ -1183,7 +1196,8 @@ public final class LightRag implements AutoCloseable {
             snapshot.documentGraphSnapshots(),
             snapshot.chunkGraphSnapshots(),
             snapshot.documentGraphJournals(),
-            snapshot.chunkGraphJournals()
+            snapshot.chunkGraphJournals(),
+            snapshot.temporalStates()
         );
     }
 
@@ -1860,18 +1874,23 @@ public final class LightRag implements AutoCloseable {
         return Map.copyOf(metadata);
     }
 
-    private QueryEngine newQueryEngine(AtomicStorageProvider storageProvider) {
+    private QueryEngine newQueryEngine(AtomicStorageProvider storageProvider, String workspaceId) {
         var llmCacheStore = storageProvider.llmCacheStore();
         var contextAssembler = new ContextAssembler(tokenCounter);
         var queryPriority = LlmConcurrencyBudget.EmbeddingPriority.HIGH;
         var naive = new NaiveQueryStrategy(limitedEmbeddingModel(queryPriority), storageProvider, contextAssembler, tokenCounter);
-        var local = new LocalQueryStrategy(limitedEmbeddingModel(queryPriority), storageProvider, contextAssembler, tokenCounter);
-        var global = new GlobalQueryStrategy(limitedEmbeddingModel(queryPriority), storageProvider, contextAssembler, tokenCounter);
+        var local = new LocalQueryStrategy(limitedEmbeddingModel(queryPriority), storageProvider, contextAssembler, tokenCounter, workspaceId);
+        var global = new GlobalQueryStrategy(limitedEmbeddingModel(queryPriority), storageProvider, contextAssembler, tokenCounter, workspaceId);
         var hybrid = new HybridQueryStrategy(local, global, contextAssembler, tokenCounter);
-        var mix = new MixQueryStrategy(limitedEmbeddingModel(queryPriority), storageProvider, hybrid, contextAssembler, tokenCounter);
+        var mix = new MixQueryStrategy(limitedEmbeddingModel(queryPriority), storageProvider, hybrid, contextAssembler, tokenCounter, workspaceId);
         var multiHop = new MultiHopQueryStrategy(
             mix::retrieve,
-            new DefaultPathRetriever(storageProvider.graphStore(), 5),
+            new DefaultPathRetriever(
+                storageProvider.graphStore(),
+                5,
+                workspaceId == null ? null : () -> storageProvider.temporalGraphView(workspaceId),
+                workspaceId
+            ),
             new DefaultPathScorer(),
             new ReasoningContextAssembler(storageProvider.graphStore(), storageProvider.chunkStore())
         );

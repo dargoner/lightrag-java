@@ -52,7 +52,7 @@ class LegacyConstructorAllowlistTest {
         "src/main/java/io/github/lightrag/indexing/refinement/DefaultExtractionMergePolicy.java:53 "
             + "new ExtractedEntity -> 4 args",
         "empty placeholder in computeIfAbsent",
-        "src/main/java/io/github/lightrag/ontology/OntologyConformanceValidator.java:114 "
+        "src/main/java/io/github/lightrag/ontology/OntologyConformanceValidator.java:133 "
             + "new ExtractedEntity -> 4 args",
         "PREFER deliberately clears attributes"
     );

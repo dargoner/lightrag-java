@@ -19,8 +19,12 @@ import io.github.lightrag.temporal.DocumentValidityStore;
 import io.github.lightrag.temporal.EdgeStatus;
 import io.github.lightrag.temporal.EndReason;
 import io.github.lightrag.temporal.FactIdentity;
+import io.github.lightrag.temporal.ProjectionCapability;
+import io.github.lightrag.temporal.ProjectionEvent;
+import io.github.lightrag.temporal.ProjectionIncident;
 import io.github.lightrag.temporal.RelationAssertion;
 import io.github.lightrag.temporal.RelationEdgeProjection;
+import io.github.lightrag.temporal.RelationProjectionStore;
 import io.github.lightrag.temporal.TemporalDiagnostics;
 import io.github.lightrag.temporal.TemporalGraphView;
 import io.github.lightrag.temporal.TemporalQuerySpec;
@@ -42,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -975,6 +980,249 @@ class DefaultTemporalGraphViewTest {
         assertThat(reads).hasValue(1);
     }
 
+    @Test
+    void outboxObligationHidesACleanEdgeFromAViewWithoutTheProjectorBarrier() {
+        InMemoryRelationProjectionStore store = singleWriterStore();
+        store.save(projection(
+            WS, "e1", "rel", "A", "B", List.of(window("2020-01-01", "2030-01-01")),
+            false, TimeKind.STATE, 1, EdgeStatus.ACTIVE
+        ));
+        InMemoryRelationProjectionOutbox outbox = new InMemoryRelationProjectionOutbox(() -> RECORDED);
+        outbox.enqueue(projectionEvent(WS, "ev-1", "e1"));
+        assertThat(outbox.markProjectionUncertain(WS, "ev-1")).isTrue();
+        // No barrier: the reader only knows about the projector's durable state.
+        DefaultTemporalGraphView reader = new DefaultTemporalGraphView(
+            store, assertions, null, () -> RECORDED, null, outbox
+        );
+
+        assertThat(reader.edgeView(WS, "e1", TemporalQuerySpec.none())).isEmpty();
+        assertThat(reader.neighbors(WS, "A", Direction.OUT, null, TemporalQuerySpec.none(), 10, null).edges())
+            .isEmpty();
+        assertThat(reader.degree(WS, "A", Direction.OUT, TemporalQuerySpec.none())).isZero();
+
+        assertThat(outbox.clearProjectionUncertain(WS, "e1")).isTrue();
+        assertThat(reader.edgeView(WS, "e1", TemporalQuerySpec.none())).isPresent();
+        assertThat(reader.neighbors(WS, "A", Direction.OUT, null, TemporalQuerySpec.none(), 10, null).edges())
+            .extracting(TemporalGraphView.EdgeTemporalView::edgeId)
+            .containsExactly("e1");
+    }
+
+    @Test
+    void projectionOnlyFallbackDoesNotReAddAnEdgeUnderAnOutboxObligation() {
+        InMemoryRelationProjectionStore store = singleWriterStore();
+        store.save(projection(
+            WS, "e1", "rel", "A", "B", List.of(window("2020-01-01", "2030-01-01")),
+            false, TimeKind.STATE, 1, EdgeStatus.ACTIVE
+        ));
+        store.save(projection(
+            WS, "e2", "rel", "A", "C", List.of(window("2020-01-01", "2030-01-01")),
+            false, TimeKind.STATE, 2, EdgeStatus.ACTIVE
+        ));
+        InMemoryRelationProjectionOutbox outbox = new InMemoryRelationProjectionOutbox(() -> RECORDED);
+        outbox.enqueue(projectionEvent(WS, "ev-1", "e1"));
+        assertThat(outbox.markProjectionUncertain(WS, "ev-1")).isTrue();
+        // An unrelated incident forces the workspace onto the assertion layer, whose merge step
+        // re-adds projection-only edges; the obligation must survive that reintroduction.
+        store.recordProjectionIncident(WS, "e3", ProjectionIncident.Reason.LEASE_LOST, 0L, 0L, RECORDED);
+        DefaultTemporalGraphView reader = new DefaultTemporalGraphView(
+            store, assertions, null, () -> RECORDED, null, outbox
+        );
+
+        assertThat(reader.neighbors(WS, "A", Direction.OUT, null, TemporalQuerySpec.none(), 10, null).edges())
+            .extracting(TemporalGraphView.EdgeTemporalView::edgeId)
+            .containsExactly("e2");
+
+        assertThat(outbox.clearProjectionUncertain(WS, "e1")).isTrue();
+        assertThat(reader.neighbors(WS, "A", Direction.OUT, null, TemporalQuerySpec.none(), 10, null).edges())
+            .extracting(TemporalGraphView.EdgeTemporalView::edgeId)
+            .containsExactly("e1", "e2");
+    }
+
+    @Test
+    void outboxObligationIsIgnoredByStoresThatDoNotRequireASingleWriter() {
+        InMemoryRelationProjectionOutbox outbox = new InMemoryRelationProjectionOutbox(() -> RECORDED);
+        outbox.enqueue(projectionEvent(WS, "ev-1", "e1"));
+        assertThat(outbox.markProjectionUncertain(WS, "ev-1")).isTrue();
+        save(WS, "e1", "rel", "A", "B", List.of(window("2020-01-01", "2030-01-01")), false, TimeKind.STATE, 1);
+        DefaultTemporalGraphView reader = new DefaultTemporalGraphView(
+            projections, assertions, null, () -> RECORDED, null, outbox
+        );
+
+        assertThat(reader.edgeView(WS, "e1", TemporalQuerySpec.none())).isPresent();
+        assertThat(reader.neighbors(WS, "A", Direction.OUT, null, TemporalQuerySpec.none(), 10, null).edges())
+            .extracting(TemporalGraphView.EdgeTemporalView::edgeId)
+            .containsExactly("e1");
+    }
+
+    @Test
+    void bulkReadsCollectTheQuarantineSetAfterThePayloadBatch() {
+        InMemoryRelationProjectionStore delegate = singleWriterStore();
+        delegate.save(projection(
+            WS, "e1", "rel", "A", "B", List.of(window("2020-01-01", "2030-01-01")),
+            false, TimeKind.STATE, 1, EdgeStatus.ACTIVE
+        ));
+        InMemoryRelationProjectionOutbox outbox = new InMemoryRelationProjectionOutbox(() -> RECORDED);
+        outbox.enqueue(projectionEvent(WS, "ev-1", "e1"));
+        // The writer records its obligation while the reader is scanning the payload batch. The
+        // rows the scan returns already contain the payload, so a blocked set captured beforehand
+        // would miss the obligation and serve the untrusted edge.
+        ObligationRacingStore racing = new ObligationRacingStore(
+            delegate, () -> outbox.markProjectionUncertain(WS, "ev-1")
+        );
+        DefaultTemporalGraphView reader = new DefaultTemporalGraphView(
+            racing, assertions, null, () -> RECORDED, null, outbox
+        );
+
+        assertThat(reader.neighbors(WS, "A", Direction.OUT, null, TemporalQuerySpec.none(), 10, null).edges())
+            .isEmpty();
+        assertThat(reader.degree(WS, "A", Direction.OUT, TemporalQuerySpec.none())).isZero();
+        assertThat(racing.fired()).isTrue();
+        assertThat(outbox.unsettledProjectionEdges(WS)).containsExactly("e1");
+    }
+
+    @Test
+    void edgeViewDoesNotServeAPayloadCapturedBeforeAVerifiedRecovery() {
+        InMemoryRelationProjectionStore delegate = singleWriterStore();
+        delegate.save(projection(
+            WS, "e1", "stale", "A", "B", List.of(window("2020-01-01", "2030-01-01")),
+            false, TimeKind.STATE, 1, EdgeStatus.ACTIVE
+        ));
+        InMemoryRelationProjectionOutbox outbox = new InMemoryRelationProjectionOutbox(() -> RECORDED);
+        outbox.enqueue(projectionEvent(WS, "ev-1", "e1"));
+        assertThat(outbox.markProjectionUncertain(WS, "ev-1")).isTrue();
+        DefaultTemporalGraphView reader = new DefaultTemporalGraphView(
+            recoveringStore(delegate, outbox, "e1"), assertions, null, () -> RECORDED, null, outbox
+        );
+
+        assertThat(reader.edgeView(WS, "e1", TemporalQuerySpec.none())
+            .map(TemporalGraphView.EdgeTemporalView::relationType))
+            .contains("rebuilt");
+    }
+
+    @Test
+    void bulkReadsDoNotServePayloadsCapturedBeforeAVerifiedRecovery() {
+        InMemoryRelationProjectionStore delegate = singleWriterStore();
+        delegate.save(projection(
+            WS, "e1", "stale", "A", "B", List.of(window("2020-01-01", "2030-01-01")),
+            false, TimeKind.STATE, 1, EdgeStatus.ACTIVE
+        ));
+        InMemoryRelationProjectionOutbox outbox = new InMemoryRelationProjectionOutbox(() -> RECORDED);
+        outbox.enqueue(projectionEvent(WS, "ev-1", "e1"));
+        assertThat(outbox.markProjectionUncertain(WS, "ev-1")).isTrue();
+        DefaultTemporalGraphView reader = new DefaultTemporalGraphView(
+            recoveringStore(delegate, outbox, "e1"), assertions, null, () -> RECORDED, null, outbox
+        );
+
+        assertThat(reader.neighbors(WS, "A", Direction.OUT, null, TemporalQuerySpec.none(), 10, null).edges())
+            .extracting(TemporalGraphView.EdgeTemporalView::relationType)
+            .containsExactly("rebuilt");
+    }
+
+    @Test
+    void edgeViewDetectsAFullQuarantineCycleInsideOnePayloadRead() {
+        InMemoryRelationProjectionStore delegate = singleWriterStore();
+        delegate.save(projection(
+            WS, "e1", "stale", "A", "B", List.of(window("2020-01-01", "2030-01-01")),
+            false, TimeKind.STATE, 1, EdgeStatus.ACTIVE
+        ));
+        InMemoryRelationProjectionOutbox outbox = new InMemoryRelationProjectionOutbox(() -> RECORDED);
+        outbox.enqueue(projectionEvent(WS, "ev-1", "e1"));
+        assertThat(outbox.markProjectionUncertain(WS, "ev-1")).isTrue();
+        DefaultTemporalGraphView reader = new DefaultTemporalGraphView(
+            quarantineCycleStore(delegate, outbox, "e1"), assertions, null, () -> RECORDED, null, outbox
+        );
+
+        // The whole quarantine starts and ends inside the read window, so both the blocked set and
+        // the obligation observe a clean workspace before and after. Only a durable revision that
+        // moves on admission and clear can prove the captured payload was never validated.
+        assertThat(reader.edgeView(WS, "e1", TemporalQuerySpec.none())
+            .map(TemporalGraphView.EdgeTemporalView::relationType))
+            .contains("rebuilt");
+        assertThat(outbox.unsettledProjectionEdges(WS)).isEmpty();
+    }
+
+    @Test
+    void bulkReadsDetectAFullQuarantineCycleInsideOnePayloadRead() {
+        InMemoryRelationProjectionStore delegate = singleWriterStore();
+        delegate.save(projection(
+            WS, "e1", "stale", "A", "B", List.of(window("2020-01-01", "2030-01-01")),
+            false, TimeKind.STATE, 1, EdgeStatus.ACTIVE
+        ));
+        InMemoryRelationProjectionOutbox outbox = new InMemoryRelationProjectionOutbox(() -> RECORDED);
+        outbox.enqueue(projectionEvent(WS, "ev-1", "e1"));
+        assertThat(outbox.markProjectionUncertain(WS, "ev-1")).isTrue();
+        DefaultTemporalGraphView reader = new DefaultTemporalGraphView(
+            quarantineCycleStore(delegate, outbox, "e1"), assertions, null, () -> RECORDED, null, outbox
+        );
+
+        assertThat(reader.neighbors(WS, "A", Direction.OUT, null, TemporalQuerySpec.none(), 10, null).edges())
+            .extracting(TemporalGraphView.EdgeTemporalView::relationType)
+            .containsExactly("rebuilt");
+        assertThat(reader.degree(WS, "A", Direction.OUT, TemporalQuerySpec.none())).isEqualTo(1);
+    }
+
+    /**
+     * Admits an obligation, records the incident, writes the rebuilt payload and clears both inside
+     * the read window. No quarantine state survives, so the payload and blocked sets alone cannot
+     * reveal that the captured rows were never validated.
+     */
+    private static ObligationRacingStore quarantineCycleStore(
+        InMemoryRelationProjectionStore delegate,
+        InMemoryRelationProjectionOutbox outbox,
+        String edgeId
+    ) {
+        AtomicBoolean cycled = new AtomicBoolean();
+        return new ObligationRacingStore(delegate, () -> {
+            if (!cycled.compareAndSet(false, true)) {
+                return;
+            }
+            delegate.recordProjectionIncident(
+                WS, edgeId, ProjectionIncident.Reason.LEASE_LOST, 0L, 0L, RECORDED);
+            delegate.save(projection(
+                WS, edgeId, "rebuilt", "A", "B", List.of(window("2020-01-01", "2030-01-01")),
+                false, TimeKind.STATE, 2, EdgeStatus.ACTIVE
+            ));
+            delegate.clearProjectionIncident(
+                WS, edgeId, delegate.projectionIncidents(WS).get(0));
+            outbox.clearProjectionUncertain(WS, edgeId);
+        });
+    }
+
+    /**
+     * Simulates a verified recovery that completes right after the reader captured the stale
+     * payload: the rebuilt payload is written and the durable obligation is cleared.
+     */
+    private static ObligationRacingStore recoveringStore(
+        InMemoryRelationProjectionStore delegate,
+        InMemoryRelationProjectionOutbox outbox,
+        String edgeId
+    ) {
+        AtomicBoolean recovered = new AtomicBoolean();
+        return new ObligationRacingStore(delegate, () -> {
+            if (!recovered.compareAndSet(false, true)) {
+                return;
+            }
+            delegate.save(projection(
+                WS, edgeId, "rebuilt", "A", "B", List.of(window("2020-01-01", "2030-01-01")),
+                false, TimeKind.STATE, 2, EdgeStatus.ACTIVE
+            ));
+            outbox.clearProjectionUncertain(WS, edgeId);
+        });
+    }
+
+    private static InMemoryRelationProjectionStore singleWriterStore() {
+        return new InMemoryRelationProjectionStore(
+            ProjectionCapability.levelC("test-c", "single writer without conditional writes")
+        );
+    }
+
+    private static ProjectionEvent projectionEvent(String workspaceId, String eventId, String edgeId) {
+        return new ProjectionEvent(
+            workspaceId, eventId, edgeId, "assertion-" + eventId, "fact-" + eventId,
+            ProjectionEvent.UPSERT, "key-" + eventId, 1L, 1L, 0, null, 0L, 0L, null, false
+        );
+    }
+
     private static RelationAssertion.Builder baseAssertion(
         String id,
         String relationType,
@@ -1473,6 +1721,117 @@ class DefaultTemporalGraphViewTest {
                 return page;
             }
             return delegate.events(workspaceId, documentId, knownAsOf, cursorSequence, limit);
+        }
+    }
+
+    /**
+     * Delegates the read model but runs a writer step right after every payload read. Incident
+     * lookups go straight to the delegate so only payload acquisition triggers it.
+     */
+    private static final class ObligationRacingStore implements RelationProjectionStore {
+
+        private final InMemoryRelationProjectionStore delegate;
+        private final Runnable afterPayloadRead;
+        private int payloadReads;
+
+        private ObligationRacingStore(InMemoryRelationProjectionStore delegate, Runnable afterPayloadRead) {
+            this.delegate = delegate;
+            this.afterPayloadRead = afterPayloadRead;
+        }
+
+        @Override
+        public void save(RelationEdgeProjection projection) {
+            delegate.save(projection);
+        }
+
+        @Override
+        public void delete(
+            String workspaceId,
+            String edgeId,
+            long sourceWatermark,
+            long projectionVersion,
+            Instant at
+        ) {
+            delegate.delete(workspaceId, edgeId, sourceWatermark, projectionVersion, at);
+        }
+
+        @Override
+        public void delete(String workspaceId, String edgeId, long projectionVersion, Instant at) {
+            delegate.delete(workspaceId, edgeId, projectionVersion, at);
+        }
+
+        @Override
+        public Optional<RelationEdgeProjection> find(String workspaceId, String edgeId) {
+            Optional<RelationEdgeProjection> row = delegate.find(workspaceId, edgeId);
+            afterPayloadRead.run();
+            payloadReads++;
+            return row;
+        }
+
+        @Override
+        public List<RelationEdgeProjection> findAll(String workspaceId) {
+            List<RelationEdgeProjection> batch = delegate.findAll(workspaceId);
+            afterPayloadRead.run();
+            payloadReads++;
+            return batch;
+        }
+
+        @Override
+        public List<RelationEdgeProjection> findAllIncludingTombstones(String workspaceId) {
+            return delegate.findAllIncludingTombstones(workspaceId);
+        }
+
+        @Override
+        public List<ProjectionIncident> projectionIncidents(String workspaceId) {
+            return delegate.projectionIncidents(workspaceId);
+        }
+
+        @Override
+        public boolean hasProjectionIncidents(String workspaceId) {
+            return delegate.hasProjectionIncidents(workspaceId);
+        }
+
+        @Override
+        public boolean hasProjectionIncident(String workspaceId, String edgeId) {
+            return delegate.hasProjectionIncident(workspaceId, edgeId);
+        }
+
+        @Override
+        public boolean clearProjectionIncident(
+            String workspaceId,
+            String edgeId,
+            ProjectionIncident expected
+        ) {
+            return delegate.clearProjectionIncident(workspaceId, edgeId, expected);
+        }
+
+        @Override
+        public ProjectionWriteResult saveIfNewer(RelationEdgeProjection projection) {
+            return delegate.saveIfNewer(projection);
+        }
+
+        @Override
+        public Map<String, Long> versions(String workspaceId) {
+            return delegate.versions(workspaceId);
+        }
+
+        @Override
+        public Optional<StoredKey> storedKey(String workspaceId, String edgeId) {
+            return delegate.storedKey(workspaceId, edgeId);
+        }
+
+        @Override
+        public long quarantineRevision(String workspaceId) {
+            return delegate.quarantineRevision(workspaceId);
+        }
+
+        @Override
+        public ProjectionCapability capability() {
+            return delegate.capability();
+        }
+
+        private boolean fired() {
+            return payloadReads > 0;
         }
     }
 }

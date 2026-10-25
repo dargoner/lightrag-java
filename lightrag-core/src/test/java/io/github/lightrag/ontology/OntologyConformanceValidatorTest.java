@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 class OntologyConformanceValidatorTest {
 
@@ -49,6 +50,96 @@ class OntologyConformanceValidatorTest {
 
         assertThat(result.entities()).extracting(ExtractedEntity::name)
             .containsExactly("Alice", "Something");
+    }
+
+    @Test
+    void strictModeDropsEntitiesMissingRequiredAttributes() {
+        Ontology constrained = new Ontology(
+            List.of(new OntologyEntityType(
+                "Person",
+                null,
+                List.of(new OntologyProperty(
+                    "code",
+                    OntologyPropertyType.STRING,
+                    null,
+                    new PropertyConstraints(
+                        true, null, 1, false, null, null,
+                        null, null, null, null, null),
+                    null
+                )),
+                null
+            )),
+            List.of(),
+            null,
+            java.util.Map.of()
+        );
+        List<UnmatchedLabel> diagnostics = new ArrayList<>();
+        var validator = new OntologyConformanceValidator(
+            constrained, diagnostics::add, false);
+
+        var result = validator.validate(
+            "c1",
+            "text",
+            new ExtractionResult(
+                List.of(
+                    new ExtractedEntity("Alice", "Person", "", List.of()),
+                    new ExtractedEntity(
+                        "Bob", "Person", "", List.of(), java.util.Map.of("code", "X"))
+                ),
+                List.of(),
+                List.of()
+            )
+        );
+
+        assertThat(result.entities()).extracting(ExtractedEntity::name)
+            .containsExactly("Bob");
+        assertThat(diagnostics)
+            .extracting(UnmatchedLabel::kind, UnmatchedLabel::reason)
+            .containsExactly(tuple(
+                UnmatchedLabel.Kind.ENTITY,
+                UnmatchedLabel.Reason.ATTRIBUTE_CONSTRAINT_VIOLATION));
+    }
+
+    @Test
+    void preferModeKeepsEntitiesMissingRequiredAttributes() {
+        Ontology constrained = new Ontology(
+            List.of(new OntologyEntityType(
+                "Person",
+                null,
+                List.of(new OntologyProperty(
+                    "code",
+                    OntologyPropertyType.STRING,
+                    null,
+                    new PropertyConstraints(
+                        true, null, 1, false, null, null,
+                        null, null, null, null, null),
+                    null
+                )),
+                null
+            )),
+            List.of(),
+            null,
+            java.util.Map.of()
+        );
+        List<UnmatchedLabel> diagnostics = new ArrayList<>();
+        var validator = new OntologyConformanceValidator(
+            constrained, diagnostics::add, false, ExtractionMode.PREFER);
+
+        var result = validator.validate(
+            "c1",
+            "text",
+            new ExtractionResult(
+                List.of(new ExtractedEntity("Alice", "Person", "", List.of())),
+                List.of(),
+                List.of()
+            )
+        );
+
+        assertThat(result.entities()).extracting(ExtractedEntity::name)
+            .containsExactly("Alice");
+        assertThat(diagnostics)
+            .extracting(UnmatchedLabel::reason)
+            .containsExactly(UnmatchedLabel.Reason.ATTRIBUTE_CONSTRAINT_VIOLATION);
     }
 
     @Test

@@ -19,7 +19,19 @@ public final class StorageSnapshots {
     private StorageSnapshots() {
     }
 
+    /** Captures content only; incremental pipeline checkpoints do not carry temporal history. */
     public static SnapshotStore.Snapshot capture(AtomicStorageProvider storageProvider) {
+        return capture(storageProvider, null);
+    }
+
+    /**
+     * Captures content plus the temporal state of {@code workspaceId}. A null workspace keeps the
+     * content-only behaviour used by deletion/rollback checkpoints.
+     */
+    public static SnapshotStore.Snapshot capture(
+        AtomicStorageProvider storageProvider,
+        String workspaceId
+    ) {
         var provider = Objects.requireNonNull(storageProvider, "storageProvider");
         long started = System.nanoTime();
         var documents = provider.documentStore().list();
@@ -80,7 +92,8 @@ public final class StorageSnapshots {
             documentGraphState.documentSnapshots(),
             documentGraphState.chunkSnapshots(),
             documentGraphState.documentJournals(),
-            documentGraphState.chunkJournals()
+            documentGraphState.chunkJournals(),
+            workspaceId == null ? Map.of() : TemporalStateSupport.capture(provider, workspaceId)
         );
     }
 

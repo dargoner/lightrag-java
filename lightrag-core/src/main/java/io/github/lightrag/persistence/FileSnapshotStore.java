@@ -5,6 +5,9 @@ import io.github.lightrag.exception.StorageException;
 import io.github.lightrag.storage.DocumentGraphSnapshotStore;
 import io.github.lightrag.storage.GraphStore;
 import io.github.lightrag.storage.SnapshotStore;
+import io.github.lightrag.temporal.RelationAssertion;
+import io.github.lightrag.temporal.TemporalSnapshot;
+import io.github.lightrag.temporal.TemporalStateStore;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -29,12 +32,26 @@ public final class FileSnapshotStore implements SnapshotStore {
     public void save(Path path, Snapshot snapshot) {
         var manifestPath = normalize(path);
         var payloadPath = payloadPathFor(manifestPath);
+        var value = Objects.requireNonNull(snapshot, "snapshot");
         var manifest = new SnapshotManifest(
             SnapshotManifest.CURRENT_SCHEMA_VERSION,
             Instant.now().toString(),
-            payloadPath.getFileName().toString()
+            payloadPath.getFileName().toString(),
+            value.temporalStates().isEmpty() ? 0 : TemporalStateStore.SCHEMA_VERSION,
+            assertionCount(value),
+            edgeCount(value),
+            validityCount(value),
+            value.temporalStates().values().stream()
+                .mapToLong(TemporalSnapshot::documentEventHighWatermark)
+                .max()
+                .orElse(0L),
+            contractHashes(value),
+            value.temporalStates().values().stream()
+                .mapToLong(TemporalSnapshot::outboxHighWatermark)
+                .max()
+                .orElse(0L)
         );
-        var payload = SnapshotPayload.fromSnapshot(Objects.requireNonNull(snapshot, "snapshot"));
+        var payload = SnapshotPayload.fromSnapshot(value);
 
         try {
             createParentDirectories(manifestPath);
@@ -55,6 +72,9 @@ public final class FileSnapshotStore implements SnapshotStore {
             var payload = readPayload(manifestPath.resolveSibling(manifest.payloadFile()));
             knownSnapshots.put(manifestPath.toString(), manifestPath);
             var snapshot = payload.toSnapshot();
+            if (!SnapshotManifest.carriesTemporalState(manifest.schemaVersion())) {
+                snapshot = withoutTemporalState(snapshot);
+            }
             return SnapshotManifest.carriesAttributes(manifest.schemaVersion())
                 ? snapshot
                 : withoutAttributes(snapshot);
@@ -63,6 +83,35 @@ public final class FileSnapshotStore implements SnapshotStore {
         } catch (IOException | RuntimeException exception) {
             throw new StorageException("Failed to load snapshot: " + manifestPath, exception);
         }
+    }
+
+    private static int assertionCount(Snapshot snapshot) {
+        return snapshot.temporalStates().values().stream()
+            .mapToInt(state -> state.assertions().size())
+            .sum();
+    }
+
+    private static int edgeCount(Snapshot snapshot) {
+        return snapshot.temporalStates().values().stream()
+            .mapToInt(state -> state.edgeProjections().size())
+            .sum();
+    }
+
+    private static int validityCount(Snapshot snapshot) {
+        return snapshot.temporalStates().values().stream()
+            .mapToInt(state -> state.documentValidities().size())
+            .sum();
+    }
+
+    private static List<String> contractHashes(Snapshot snapshot) {
+        return snapshot.temporalStates().values().stream()
+            .flatMap(state -> state.assertions().stream().map(RelationAssertion::contractHash))
+            .filter(Objects::nonNull)
+            .map(String::strip)
+            .filter(value -> !value.isEmpty())
+            .distinct()
+            .sorted()
+            .toList();
     }
 
     private static void requireSupportedVersion(SnapshotManifest manifest, Path manifestPath) {
@@ -121,6 +170,23 @@ public final class FileSnapshotStore implements SnapshotStore {
             snapshot.documentStatuses(),
             snapshot.documentGraphSnapshots(),
             chunkGraphSnapshots,
+            snapshot.documentGraphJournals(),
+            snapshot.chunkGraphJournals(),
+            snapshot.temporalStates()
+        );
+    }
+
+    /** Legacy manifests must not gain temporal state through a hand-edited payload. */
+    private static Snapshot withoutTemporalState(Snapshot snapshot) {
+        return new Snapshot(
+            snapshot.documents(),
+            snapshot.chunks(),
+            snapshot.entities(),
+            snapshot.relations(),
+            snapshot.vectors(),
+            snapshot.documentStatuses(),
+            snapshot.documentGraphSnapshots(),
+            snapshot.chunkGraphSnapshots(),
             snapshot.documentGraphJournals(),
             snapshot.chunkGraphJournals()
         );

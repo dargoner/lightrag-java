@@ -1,5 +1,7 @@
 package io.github.lightrag.storage;
 
+import io.github.lightrag.temporal.TemporalSnapshot;
+
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,7 +25,8 @@ public interface SnapshotStore {
         List<DocumentGraphSnapshotStore.DocumentGraphSnapshot> documentGraphSnapshots,
         List<DocumentGraphSnapshotStore.ChunkGraphSnapshot> chunkGraphSnapshots,
         List<DocumentGraphJournalStore.DocumentGraphJournal> documentGraphJournals,
-        List<DocumentGraphJournalStore.ChunkGraphJournal> chunkGraphJournals
+        List<DocumentGraphJournalStore.ChunkGraphJournal> chunkGraphJournals,
+        Map<String, TemporalSnapshot> temporalStates
     ) {
         public Snapshot {
             documents = List.copyOf(Objects.requireNonNull(documents, "documents"));
@@ -37,6 +40,34 @@ public interface SnapshotStore {
             chunkGraphSnapshots = List.copyOf(Objects.requireNonNull(chunkGraphSnapshots, "chunkGraphSnapshots"));
             documentGraphJournals = List.copyOf(Objects.requireNonNull(documentGraphJournals, "documentGraphJournals"));
             chunkGraphJournals = List.copyOf(Objects.requireNonNull(chunkGraphJournals, "chunkGraphJournals"));
+            temporalStates = copyTemporalStates(temporalStates);
+        }
+
+        public Snapshot(
+            List<DocumentStore.DocumentRecord> documents,
+            List<ChunkStore.ChunkRecord> chunks,
+            List<GraphStore.EntityRecord> entities,
+            List<GraphStore.RelationRecord> relations,
+            Map<String, List<VectorStore.VectorRecord>> vectors,
+            List<DocumentStatusStore.StatusRecord> documentStatuses,
+            List<DocumentGraphSnapshotStore.DocumentGraphSnapshot> documentGraphSnapshots,
+            List<DocumentGraphSnapshotStore.ChunkGraphSnapshot> chunkGraphSnapshots,
+            List<DocumentGraphJournalStore.DocumentGraphJournal> documentGraphJournals,
+            List<DocumentGraphJournalStore.ChunkGraphJournal> chunkGraphJournals
+        ) {
+            this(
+                documents,
+                chunks,
+                entities,
+                relations,
+                vectors,
+                documentStatuses,
+                documentGraphSnapshots,
+                chunkGraphSnapshots,
+                documentGraphJournals,
+                chunkGraphJournals,
+                Map.of()
+            );
         }
 
         public Snapshot(
@@ -57,7 +88,8 @@ public interface SnapshotStore {
                 List.of(),
                 List.of(),
                 List.of(),
-                List.of()
+                List.of(),
+                Map.of()
             );
         }
 
@@ -68,7 +100,21 @@ public interface SnapshotStore {
             List<GraphStore.RelationRecord> relations,
             Map<String, List<VectorStore.VectorRecord>> vectors
         ) {
-            this(documents, chunks, entities, relations, vectors, List.of(), List.of(), List.of(), List.of(), List.of());
+            this(documents, chunks, entities, relations, vectors, List.of(), List.of(), List.of(), List.of(), List.of(), Map.of());
+        }
+
+        private static Map<String, TemporalSnapshot> copyTemporalStates(
+            Map<String, TemporalSnapshot> temporalStates
+        ) {
+            if (temporalStates == null || temporalStates.isEmpty()) {
+                return Map.of();
+            }
+            var copy = new java.util.TreeMap<String, TemporalSnapshot>();
+            temporalStates.forEach((workspaceId, state) -> copy.put(
+                Objects.requireNonNull(workspaceId, "workspaceId"),
+                Objects.requireNonNull(state, "temporalState")
+            ));
+            return Map.copyOf(copy);
         }
 
         private static Map<String, List<VectorStore.VectorRecord>> copyVectors(

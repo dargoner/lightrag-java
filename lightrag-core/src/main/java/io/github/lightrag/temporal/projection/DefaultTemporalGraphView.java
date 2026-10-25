@@ -13,9 +13,11 @@ import io.github.lightrag.temporal.DocumentValiditySnapshot;
 import io.github.lightrag.temporal.DocumentValidityStore;
 import io.github.lightrag.temporal.EdgeStatus;
 import io.github.lightrag.temporal.FactIdentity;
+import io.github.lightrag.temporal.ProjectionIncident;
 import io.github.lightrag.temporal.RelationAssertion;
 import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationEdgeProjection;
+import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
 import io.github.lightrag.temporal.TemporalDiagnostics;
 import io.github.lightrag.temporal.TemporalGraphView;
@@ -58,9 +60,11 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
     private final RelationAssertionStore assertionStore;
     private final DocumentValidityStore documentValidityStore;
     private final Supplier<Instant> clock;
+    private final ProjectionRecoveryBarrier recoveryBarrier;
+    private final RelationProjectionOutbox projectionOutbox;
 
     public DefaultTemporalGraphView(RelationProjectionStore projectionStore, RelationAssertionStore assertionStore) {
-        this(projectionStore, assertionStore, null, Instant::now);
+        this(projectionStore, assertionStore, null, Instant::now, null);
     }
 
     public DefaultTemporalGraphView(
@@ -68,7 +72,7 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
         RelationAssertionStore assertionStore,
         DocumentValidityStore documentValidityStore
     ) {
-        this(projectionStore, assertionStore, documentValidityStore, Instant::now);
+        this(projectionStore, assertionStore, documentValidityStore, Instant::now, null);
     }
 
     public DefaultTemporalGraphView(
@@ -77,10 +81,38 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
         DocumentValidityStore documentValidityStore,
         Supplier<Instant> clock
     ) {
+        this(projectionStore, assertionStore, documentValidityStore, clock, null);
+    }
+
+    public DefaultTemporalGraphView(
+        RelationProjectionStore projectionStore,
+        RelationAssertionStore assertionStore,
+        DocumentValidityStore documentValidityStore,
+        Supplier<Instant> clock,
+        ProjectionRecoveryBarrier recoveryBarrier
+    ) {
+        this(projectionStore, assertionStore, documentValidityStore, clock, recoveryBarrier, null);
+    }
+
+    /**
+     * @param projectionOutbox the durable obligation source for single-writer stores; a reader that
+     *     does not share the projector's in-memory barrier must supply it, otherwise an edge whose
+     *     incident write was rejected looks clean even though its remote write is unresolved
+     */
+    public DefaultTemporalGraphView(
+        RelationProjectionStore projectionStore,
+        RelationAssertionStore assertionStore,
+        DocumentValidityStore documentValidityStore,
+        Supplier<Instant> clock,
+        ProjectionRecoveryBarrier recoveryBarrier,
+        RelationProjectionOutbox projectionOutbox
+    ) {
         this.projectionStore = Objects.requireNonNull(projectionStore, "projectionStore");
         this.assertionStore = Objects.requireNonNull(assertionStore, "assertionStore");
         this.documentValidityStore = documentValidityStore;
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.recoveryBarrier = recoveryBarrier;
+        this.projectionOutbox = projectionOutbox;
     }
 
     @Override
@@ -124,14 +156,26 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
         Direction effectiveDirection = direction == null ? Direction.BOTH : direction;
         TemporalQuerySpec effectiveSpec = spec == null ? TemporalQuerySpec.none() : spec;
         Instant knownAsOf = effectiveSpec.knownAsOf() == null ? queryTime : effectiveSpec.knownAsOf();
-        List<EdgeCandidate> candidates = effectiveSpec.knownAsOf() == null
-            ? currentCandidates(workspaceId, nodeId, effectiveDirection, relationType)
-            : assertionCandidates(
-                workspaceId, nodeId, effectiveDirection, relationType, effectiveSpec, queryTime, knownAsOf,
-                scanCompleteness
+        boolean pinnedTransactionTime = effectiveSpec.knownAsOf() != null;
+        boolean useAssertionLayer = pinnedTransactionTime || projectionReadBlocked(workspaceId);
+        List<EdgeCandidate> candidates;
+        if (useAssertionLayer || projectionBecameDirty(workspaceId)) {
+            // A dirty row was observed after the initial check; the assertion layer is the truth
+            // for the affected edge, but unrelated projection-only edges must not disappear.
+            candidates = assertionCandidates(
+                workspaceId, nodeId, effectiveDirection, relationType, effectiveSpec, queryTime,
+                knownAsOf, scanCompleteness
             );
-        if (effectiveSpec.knownAsOf() == null) {
-            candidates = refineCurrent(workspaceId, candidates, effectiveSpec, queryTime, knownAsOf, scanCompleteness);
+            if (!pinnedTransactionTime) {
+                candidates = withProjectionOnlyCandidates(
+                    workspaceId, candidates, nodeId, effectiveDirection, relationType
+                );
+            }
+        } else {
+            candidates = currentCandidates(workspaceId, nodeId, effectiveDirection, relationType);
+            candidates = refineCurrent(
+                workspaceId, candidates, effectiveSpec, queryTime, knownAsOf, scanCompleteness
+            );
             if (effectiveSpec.includeSuperseded()) {
                 candidates = withAuditOnlyCandidates(
                     workspaceId, nodeId, effectiveDirection, relationType, effectiveSpec, queryTime,
@@ -253,7 +297,9 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
         TemporalQuerySpec effectiveSpec = spec == null ? TemporalQuerySpec.none() : spec;
         Instant queryTime = clock.get();
         if (effectiveSpec.disablesAllFilters()) {
-            return projectionStore.find(workspaceId, edgeId)
+            // Judge the exact row that will be served, fencing it against a recovery that
+            // completes between the row read and the validation.
+            return trustedProjection(workspaceId, edgeId)
                 .map(projection -> new EdgeCandidate(
                     toView(projection),
                     projection.timeKinds(),
@@ -282,7 +328,7 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
                 // resurrect it.
                 return Optional.empty();
             }
-            candidate = projectionStore.find(workspaceId, edgeId)
+            candidate = trustedProjection(workspaceId, edgeId)
                 .map(projection -> new EdgeCandidate(
                     toView(projection),
                     projection.timeKinds(),
@@ -313,6 +359,143 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
         return true;
     }
 
+    /**
+     * A dirty or blocked projection cannot answer current-cognition queries: the assertion layer is
+     * the truth and is complete, so the view falls back to it instead of serving a stale edge.
+     * Durable incidents are consulted directly so a view created without the projector's
+     * in-memory barrier still sees a marker written by another process. The outbox obligation is
+     * part of that durable state: a single-writer store records it before the remote write, so it
+     * survives even when the incident write was rejected.
+     */
+    private boolean projectionReadBlocked(String workspaceId) {
+        if (recoveryBarrier != null && recoveryBarrier.requiresAssertionFallback(workspaceId)) {
+            return true;
+        }
+        return projectionStore.hasProjectionIncidents(workspaceId)
+            || !unsettledObligations(workspaceId).isEmpty();
+    }
+
+    private boolean projectionBecameDirty(String workspaceId) {
+        return projectionStore.hasProjectionIncidents(workspaceId)
+            || !unsettledObligations(workspaceId).isEmpty();
+    }
+
+    /**
+     * Edges whose remote projection may still change. The marker is only meaningful for stores
+     * that declare the single-writer requirement; consulting it elsewhere would add a query to
+     * every read for state that cannot exist.
+     */
+    private Set<String> unsettledObligations(String workspaceId) {
+        if (projectionOutbox == null || !projectionStore.capability().requiresSingleWriter()) {
+            return Set.of();
+        }
+        return projectionOutbox.unsettledProjectionEdges(workspaceId);
+    }
+
+    /**
+     * Bulk reads resolve the blocked edges once instead of issuing one incident query per row.
+     */
+    private boolean trusted(RelationEdgeProjection projection, Set<String> blockedEdges) {
+        if (recoveryBarrier != null
+            && !recoveryBarrier.isReadable(projection.workspaceId(), projection.edgeId())) {
+            return false;
+        }
+        return !projection.projectionDirty() && !blockedEdges.contains(projection.edgeId());
+    }
+
+    /**
+     * Edges whose payload cannot be trusted right now: durable incidents plus outbox obligations.
+     * Sampling this around the payload read is what makes a read safe against a recovery that
+     * finishes mid-read: recovery removes the quarantine only after the rebuilt payload is
+     * written, so a batch captured while the quarantine was present must not be served once it
+     * disappears.
+     */
+    private Set<String> quarantineEdges(String workspaceId) {
+        Set<String> blocked = new LinkedHashSet<>(unsettledObligations(workspaceId));
+        for (ProjectionIncident incident : projectionStore.projectionIncidents(workspaceId)) {
+            blocked.add(incident.edgeId());
+        }
+        return blocked;
+    }
+
+    private boolean barrierBlocks(String workspaceId) {
+        return recoveryBarrier != null && recoveryBarrier.requiresAssertionFallback(workspaceId);
+    }
+
+    private boolean barrierBlocks(String workspaceId, String edgeId) {
+        return recoveryBarrier != null && !recoveryBarrier.isReadable(workspaceId, edgeId);
+    }
+
+    private record ProjectionSnapshot(List<RelationEdgeProjection> projections, Set<String> blockedEdges) {
+    }
+
+    /**
+     * Monotonic revisions of every quarantine source. Equality of the quarantine snapshots cannot
+     * detect a quarantine that starts and ends inside the read window; the durable revisions can,
+     * because each transition advances them and they are never reused.
+     */
+    private record QuarantineFence(long storeRevision, long outboxRevision, long barrierRevision) {
+    }
+
+    private QuarantineFence quarantineFence(String workspaceId) {
+        long outboxRevision = projectionOutbox != null
+            && projectionStore.capability().requiresSingleWriter()
+            ? projectionOutbox.quarantineRevision(workspaceId)
+            : 0L;
+        long barrierRevision = recoveryBarrier == null ? 0L : recoveryBarrier.revision(workspaceId);
+        return new QuarantineFence(
+            projectionStore.quarantineRevision(workspaceId), outboxRevision, barrierRevision
+        );
+    }
+
+    /**
+     * Reads the payload batch together with the quarantine state and its revisions on both sides
+     * of the scan. A transition means the batch may predate a verified recovery, so it is read
+     * again. When the state keeps moving, the batch fails closed: no captured row was validated
+     * against a stable quarantine, and serving any of them would require trusting a payload whose
+     * provenance the read could not establish.
+     */
+    private ProjectionSnapshot projectionSnapshot(String workspaceId) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            QuarantineFence fenceBefore = quarantineFence(workspaceId);
+            Set<String> blockedBefore = quarantineEdges(workspaceId);
+            boolean barrierBefore = barrierBlocks(workspaceId);
+            List<RelationEdgeProjection> projections = projectionStore.findAll(workspaceId);
+            QuarantineFence fenceAfter = quarantineFence(workspaceId);
+            Set<String> blockedAfter = quarantineEdges(workspaceId);
+            boolean barrierAfter = barrierBlocks(workspaceId);
+            if (fenceBefore.equals(fenceAfter)
+                && blockedBefore.equals(blockedAfter)
+                && barrierBefore == barrierAfter) {
+                return new ProjectionSnapshot(projections, Set.copyOf(blockedAfter));
+            }
+        }
+        return new ProjectionSnapshot(List.of(), Set.of());
+    }
+
+    /** Exact-row variant of {@link #projectionSnapshot(String)} used by {@code edgeView}. */
+    private Optional<RelationEdgeProjection> trustedProjection(String workspaceId, String edgeId) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            QuarantineFence fenceBefore = quarantineFence(workspaceId);
+            Set<String> blockedBefore = quarantineEdges(workspaceId);
+            boolean barrierBefore = barrierBlocks(workspaceId, edgeId);
+            Optional<RelationEdgeProjection> projection = projectionStore.find(workspaceId, edgeId);
+            QuarantineFence fenceAfter = quarantineFence(workspaceId);
+            Set<String> blockedAfter = quarantineEdges(workspaceId);
+            boolean barrierAfter = barrierBlocks(workspaceId, edgeId);
+            if (!fenceBefore.equals(fenceAfter)
+                || !blockedBefore.equals(blockedAfter)
+                || barrierBefore != barrierAfter) {
+                continue;
+            }
+            if (projection.isEmpty() || barrierAfter || blockedAfter.contains(edgeId)) {
+                return Optional.empty();
+            }
+            return projection.filter(row -> !row.projectionDirty());
+        }
+        return Optional.empty();
+    }
+
     private List<EdgeCandidate> currentCandidates(
         String workspaceId,
         String nodeId,
@@ -320,7 +503,11 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
         String relationType
     ) {
         List<EdgeCandidate> candidates = new ArrayList<>();
-        for (RelationEdgeProjection projection : projectionStore.findAll(workspaceId)) {
+        ProjectionSnapshot snapshot = projectionSnapshot(workspaceId);
+        for (RelationEdgeProjection projection : snapshot.projections()) {
+            if (!trusted(projection, snapshot.blockedEdges())) {
+                continue;
+            }
             if (relationType != null && !relationType.equals(projection.relationType())) {
                 continue;
             }
@@ -333,6 +520,39 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
         }
         candidates.sort(Comparator.comparing(candidate -> candidate.view().edgeId()));
         return candidates;
+    }
+
+    /**
+     * Keeps projection-only edges visible when a dirty row forces the workspace onto the assertion
+     * layer. Only edges without assertion history are added: an edge with history is already owned
+     * by the fallback, and mixing its stale projection back in would defeat the bypass.
+     */
+    private List<EdgeCandidate> withProjectionOnlyCandidates(
+        String workspaceId,
+        List<EdgeCandidate> fallback,
+        String nodeId,
+        Direction direction,
+        String relationType
+    ) {
+        Set<String> known = new LinkedHashSet<>();
+        for (EdgeCandidate candidate : fallback) {
+            known.add(candidate.view().edgeId());
+        }
+        List<EdgeCandidate> merged = new ArrayList<>(fallback);
+        for (EdgeCandidate candidate : currentCandidates(workspaceId, nodeId, direction, relationType)) {
+            String edgeId = candidate.view().edgeId();
+            if (!known.add(edgeId)) {
+                continue;
+            }
+            if (hasAssertionHistory(workspaceId, edgeId)) {
+                continue;
+            }
+            merged.add(candidate);
+        }
+        if (merged.size() != fallback.size()) {
+            merged.sort(Comparator.comparing(candidate -> candidate.view().edgeId()));
+        }
+        return merged;
     }
 
     private List<EdgeCandidate> refineCurrent(

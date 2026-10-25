@@ -99,7 +99,20 @@ class PostgresStorageProviderTest {
                     "lightrag_task",
                     "lightrag_task_document",
                     "lightrag_task_stage",
-                    "lightrag_vectors"
+                    "lightrag_vectors",
+                    "lightrag_relation_assertion",
+                    "lightrag_assertion_supersede_link",
+                    "lightrag_assertion_cardinality_guard",
+                    "lightrag_relation_assertion_participant",
+                    "lightrag_relation_assertion_evidence",
+                    "lightrag_entity_alias_map",
+                    "lightrag_alias_version",
+                    "lightrag_document_validity",
+                    "lightrag_document_lifecycle_event",
+                    "lightrag_document_provision_validity",
+                    "lightrag_relation_projection_outbox",
+                    "lightrag_relation_edge_projection",
+                    "lightrag_relation_projection_quarantine_revision"
                 );
                 assertThat(columnNames(connection, config, "documents")).contains("workspace_id");
                 assertThat(columnNames(connection, config, "chunks")).contains("workspace_id", "document_id");
@@ -130,7 +143,7 @@ class PostgresStorageProviderTest {
                     .containsExactly("workspace_id", "task_id", "document_id");
                 assertThat(primaryKeyColumns(connection, config, "task_stage"))
                     .containsExactly("workspace_id", "task_id", "stage");
-                assertThat(schemaVersion(connection, config)).contains(8);
+                assertThat(schemaVersion(connection, config)).contains(9);
             }
         }
     }
@@ -296,7 +309,7 @@ class PostgresStorageProviderTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("schema version")
                 .hasMessageContaining("999")
-                .hasMessageContaining("8");
+                .hasMessageContaining("9");
         }
     }
 
@@ -318,7 +331,7 @@ class PostgresStorageProviderTest {
                 )) {
                     connection.createStatement().execute("DROP TABLE " + config.qualifiedTableName("documents"));
                     assertThat(existingTables(connection, config.schema())).doesNotContain("lightrag_documents");
-                    assertThat(schemaVersion(connection, config)).contains(8);
+                    assertThat(schemaVersion(connection, config)).contains(9);
                 }
             }
 
@@ -335,7 +348,7 @@ class PostgresStorageProviderTest {
                 assertThat(existingTables(connection, config.schema())).contains("lightrag_task");
                 assertThat(existingTables(connection, config.schema())).contains("lightrag_task_stage");
                 assertThat(existingTables(connection, config.schema())).contains("lightrag_llm_cache");
-                assertThat(schemaVersion(connection, config)).contains(8);
+                assertThat(schemaVersion(connection, config)).contains(9);
             }
         }
     }

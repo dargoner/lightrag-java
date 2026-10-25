@@ -8,6 +8,7 @@ import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -97,7 +98,7 @@ public final class OntologyAttributeBinder {
         String ownerLabel = identityOrEmpty(type);
         List<UnmatchedLabel> diagnostics = new ArrayList<>();
         addRawIssues(raw.issues(), chunkId, ownerLabel, diagnostics);
-        if (raw.candidates().isEmpty() || schema.isEmpty()) {
+        if (schema.isEmpty()) {
             return new BoundAttributes(Map.of(), sortDiagnostics(diagnostics));
         }
 
@@ -111,10 +112,11 @@ public final class OntologyAttributeBinder {
         for (OntologyProperty property : declared) {
             declarations
                 .computeIfAbsent(property.identityId(), ignored -> new ArrayList<>())
-                .add(new Declaration(property.type(), ownerLabel));
+                .add(new Declaration(property.type(), ownerLabel, property.constraints()));
         }
         return bindCandidates(
             raw.candidates(),
+            raw.issues(),
             chunkId,
             ownerLabel,
             resolveDeclarations(declarations),
@@ -146,7 +148,7 @@ public final class OntologyAttributeBinder {
         String fallbackOwner = hitTypes.isEmpty() ? "" : hitTypes.get(0);
         List<UnmatchedLabel> diagnostics = new ArrayList<>();
         addRawIssues(raw.issues(), chunkId, fallbackOwner, diagnostics);
-        if (raw.candidates().isEmpty() || schema.isEmpty()) {
+        if (schema.isEmpty()) {
             return new BoundAttributes(Map.of(), sortDiagnostics(diagnostics));
         }
         if (hitTypes.isEmpty()) {
@@ -159,11 +161,12 @@ public final class OntologyAttributeBinder {
             for (OntologyProperty property : schema.relationProperties(hitType)) {
                 declarations
                     .computeIfAbsent(property.identityId(), ignored -> new ArrayList<>())
-                    .add(new Declaration(property.type(), hitType));
+                    .add(new Declaration(property.type(), hitType, property.constraints()));
             }
         }
         return bindCandidates(
             raw.candidates(),
+            raw.issues(),
             chunkId,
             fallbackOwner,
             resolveDeclarations(declarations),
@@ -173,6 +176,7 @@ public final class OntologyAttributeBinder {
 
     private BoundAttributes bindCandidates(
         List<RawAttribute> candidates,
+        List<RawIssue> rawIssues,
         String chunkId,
         String fallbackOwner,
         Map<String, ResolvedProperty> declarations,
@@ -228,8 +232,29 @@ public final class OntologyAttributeBinder {
                     UnmatchedLabel.Reason.ATTRIBUTE_DUPLICATE_KEY));
                 continue;
             }
-            values.put(identity, coerced.get(0));
+            Object value = coerced.get(0);
+            Optional<String> violation = constraintViolation(identity, declaration, value);
+            if (violation.isPresent()) {
+                diagnostics.add(diagnostic(
+                    chunkId, rawLabel, declaration.ownerLabel(),
+                    UnmatchedLabel.Reason.ATTRIBUTE_CONSTRAINT_VIOLATION));
+                continue;
+            }
+            values.put(identity, value);
         }
+
+        // A key whose value was rejected by structural cleaning was still provided;
+        // defaulting it would silently replace bad input instead of reporting it.
+        Set<String> providedIdentities = new LinkedHashSet<>(groups.keySet());
+        for (RawIssue issue : rawIssues) {
+            String identity = OntologyAttributeSchema.identityOrNull(issue.rawKey());
+            if (identity != null) {
+                providedIdentities.add(identity);
+            }
+        }
+        applyDefaults(
+            declarations, values, providedIdentities, chunkId, fallbackOwner, diagnostics);
+        reportMissingRequired(declarations, values, chunkId, fallbackOwner, diagnostics);
 
         Map<String, Object> capped = AttributeValues.applyCaps(values, declarations.keySet());
         for (String identity : values.keySet()) {
@@ -305,9 +330,95 @@ public final class OntologyAttributeBinder {
             }
             boolean conflict = types.size() > 1;
             OntologyPropertyType type = conflict ? null : types.iterator().next();
-            resolved.put(identity, new ResolvedProperty(type, ownerLabel, conflict));
+            PropertyConstraints constraints = null;
+            for (Declaration candidate : candidates) {
+                constraints = PropertyConstraints.merge(
+                    constraints, candidate.constraints(), type);
+            }
+            resolved.put(identity, new ResolvedProperty(type, ownerLabel, conflict, constraints));
         });
         return resolved;
+    }
+
+    private static Optional<String> constraintViolation(
+        String identity,
+        ResolvedProperty declaration,
+        Object value
+    ) {
+        if (declaration.conflict() || declaration.constraints() == null) {
+            return Optional.empty();
+        }
+        return PropertyConstraintValidator.violation(
+            constrainedProperty(identity, declaration), value);
+    }
+
+    private static OntologyProperty constrainedProperty(
+        String identity,
+        ResolvedProperty declaration
+    ) {
+        return new OntologyProperty(
+            identity, declaration.type(), null, declaration.constraints(), null);
+    }
+
+    private static void applyDefaults(
+        Map<String, ResolvedProperty> declarations,
+        Map<String, Object> values,
+        Set<String> providedIdentities,
+        String chunkId,
+        String fallbackOwner,
+        List<UnmatchedLabel> diagnostics
+    ) {
+        declarations.forEach((identity, declaration) -> {
+            if (declaration.conflict()
+                || values.containsKey(identity)
+                || providedIdentities.contains(identity)
+                || declaration.constraints() == null
+                || declaration.constraints().defaultValue() == null
+                || declaration.type() == null) {
+                return;
+            }
+            Object coerced;
+            try {
+                coerced = AttributeValues.coerce(
+                    declaration.constraints().defaultValue(), declaration.type());
+            } catch (IllegalArgumentException exception) {
+                diagnostics.add(diagnostic(
+                    chunkId, identity, ownerOrFallback(declaration, fallbackOwner),
+                    UnmatchedLabel.Reason.ATTRIBUTE_CONSTRAINT_VIOLATION));
+                return;
+            }
+            if (constraintViolation(identity, declaration, coerced).isPresent()) {
+                diagnostics.add(diagnostic(
+                    chunkId, identity, ownerOrFallback(declaration, fallbackOwner),
+                    UnmatchedLabel.Reason.ATTRIBUTE_CONSTRAINT_VIOLATION));
+                return;
+            }
+            values.put(identity, coerced);
+        });
+    }
+
+    private static void reportMissingRequired(
+        Map<String, ResolvedProperty> declarations,
+        Map<String, Object> values,
+        String chunkId,
+        String fallbackOwner,
+        List<UnmatchedLabel> diagnostics
+    ) {
+        declarations.forEach((identity, declaration) -> {
+            if (declaration.conflict()
+                || values.containsKey(identity)
+                || declaration.constraints() == null
+                || !declaration.constraints().required()) {
+                return;
+            }
+            diagnostics.add(diagnostic(
+                chunkId, identity, ownerOrFallback(declaration, fallbackOwner),
+                UnmatchedLabel.Reason.ATTRIBUTE_CONSTRAINT_VIOLATION));
+        });
+    }
+
+    private static String ownerOrFallback(ResolvedProperty declaration, String fallbackOwner) {
+        return declaration.ownerLabel().isEmpty() ? fallbackOwner : declaration.ownerLabel();
     }
 
     private static UnmatchedLabel diagnostic(
@@ -340,7 +451,16 @@ public final class OntologyAttributeBinder {
         return left.compareTo(right) <= 0 ? left : right;
     }
 
-    private record Declaration(OntologyPropertyType type, String ownerLabel) {}
+    private record Declaration(
+        OntologyPropertyType type,
+        String ownerLabel,
+        PropertyConstraints constraints
+    ) {}
 
-    private record ResolvedProperty(OntologyPropertyType type, String ownerLabel, boolean conflict) {}
+    private record ResolvedProperty(
+        OntologyPropertyType type,
+        String ownerLabel,
+        boolean conflict,
+        PropertyConstraints constraints
+    ) {}
 }

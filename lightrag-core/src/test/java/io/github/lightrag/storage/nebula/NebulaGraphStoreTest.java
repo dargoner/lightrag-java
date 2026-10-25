@@ -48,11 +48,16 @@ class NebulaGraphStoreTest {
 
         withRawSession(session -> {
             assertThat(columnValues(execute(session, "SHOW TAG INDEXES;"), "Index Name"))
-                .containsExactly("idx_entity_workspace_id");
+                .containsExactlyInAnyOrder(
+                    "idx_entity_workspace_id",
+                    "idx_temporal_guard_workspace_edge",
+                    "idx_temporal_incident_workspace_edge"
+                );
             assertThat(columnValues(execute(session, "SHOW EDGE INDEXES;"), "Index Name"))
                 .containsExactlyInAnyOrder(
                     "idx_directed_workspace_id",
-                    "idx_directed_workspace_relation_id"
+                    "idx_directed_workspace_relation_id",
+                    "idx_temporal_relation_workspace_edge"
                 );
             return null;
         });

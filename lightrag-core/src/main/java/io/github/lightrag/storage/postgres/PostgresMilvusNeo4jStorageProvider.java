@@ -32,6 +32,11 @@ import io.github.lightrag.storage.milvus.MilvusVectorStore;
 import io.github.lightrag.storage.neo4j.Neo4jGraphConfig;
 import io.github.lightrag.storage.neo4j.Neo4jGraphSnapshot;
 import io.github.lightrag.storage.neo4j.Neo4jGraphStorageAdapter;
+import io.github.lightrag.temporal.DocumentValidityStore;
+import io.github.lightrag.temporal.RelationAssertionStore;
+import io.github.lightrag.temporal.RelationProjectionOutbox;
+import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.TemporalGraphView;
 
 import javax.sql.DataSource;
 import java.util.List;
@@ -417,6 +422,31 @@ public final class PostgresMilvusNeo4jStorageProvider implements AtomicStoragePr
     @Override
     public DocumentGraphJournalStore documentGraphJournalStore() {
         return documentGraphJournalStore;
+    }
+
+    @Override
+    public TemporalGraphView temporalGraphView(String workspaceId) {
+        return coordinator.temporalGraphView(workspaceId);
+    }
+
+    @Override
+    public RelationAssertionStore relationAssertionStore() {
+        return coordinator.relationAssertionStore();
+    }
+
+    @Override
+    public DocumentValidityStore documentValidityStore() {
+        return coordinator.documentValidityStore();
+    }
+
+    @Override
+    public RelationProjectionOutbox relationProjectionOutbox() {
+        return coordinator.relationProjectionOutbox();
+    }
+
+    @Override
+    public RelationProjectionStore relationProjectionStore() {
+        return coordinator.relationProjectionStore();
     }
 
     @Override

@@ -257,6 +257,44 @@ public final class InMemoryDocumentValidityStore implements DocumentValidityStor
     }
 
     @Override
+    public synchronized void replaceAll(
+        String workspaceId,
+        List<DocumentValidity> validities,
+        List<DocumentLifecycleEvent> events,
+        List<DocumentProvisionValidity> provisions
+    ) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(validities, "validities");
+        Objects.requireNonNull(events, "events");
+        documents.remove(workspaceId);
+        for (DocumentValidity validity : validities) {
+            if (!workspaceId.equals(validity.workspaceId())) {
+                throw new TemporalValidationException(
+                    TemporalDiagnostics.DOCUMENT_VALIDITY_INCONSISTENT,
+                    "document " + validity.documentId() + " belongs to workspace "
+                        + validity.workspaceId() + " instead of " + workspaceId
+                );
+            }
+            upsert(validity);
+        }
+        List<DocumentLifecycleEvent> ordered = new ArrayList<>(events);
+        ordered.sort(Comparator
+            .comparing(DocumentLifecycleEvent::documentId)
+            .thenComparingLong(DocumentLifecycleEvent::sequence));
+        for (DocumentLifecycleEvent event : ordered) {
+            if (!workspaceId.equals(event.workspaceId())) {
+                throw new TemporalValidationException(
+                    TemporalDiagnostics.DOCUMENT_VALIDITY_INCONSISTENT,
+                    "event " + event.eventId() + " belongs to workspace "
+                        + event.workspaceId() + " instead of " + workspaceId
+                );
+            }
+            importEvent(event);
+        }
+        // Provision rows are derived by the reducer; the captured list is intentionally ignored.
+    }
+
+    @Override
     public synchronized List<DocumentLifecycleEvent> events(
         String workspaceId,
         String documentId,

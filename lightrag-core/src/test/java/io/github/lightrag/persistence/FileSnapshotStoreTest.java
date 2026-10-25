@@ -16,6 +16,13 @@ import io.github.lightrag.storage.DocumentStore;
 import io.github.lightrag.storage.GraphStore;
 import io.github.lightrag.storage.SnapshotStore;
 import io.github.lightrag.storage.VectorStore;
+import io.github.lightrag.temporal.AssertionParticipant;
+import io.github.lightrag.temporal.Directionality;
+import io.github.lightrag.temporal.FactIdentity;
+import io.github.lightrag.temporal.ProjectionEvent;
+import io.github.lightrag.temporal.RelationAssertion;
+import io.github.lightrag.temporal.TemporalSnapshot;
+import io.github.lightrag.temporal.TemporalStateStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -84,14 +91,80 @@ class FileSnapshotStoreTest {
     }
 
     @Test
-    void saveWritesCurrentSchemaVersionTwo() throws Exception {
+    void saveWritesCurrentSchemaVersionThree() throws Exception {
         var store = new FileSnapshotStore();
         var snapshotPath = tempDir.resolve("repository.snapshot.json");
 
         store.save(snapshotPath, sampleSnapshot());
 
-        assertThat(SnapshotManifest.CURRENT_SCHEMA_VERSION).isEqualTo(2);
-        assertThat(store.readManifest(snapshotPath).schemaVersion()).isEqualTo(2);
+        assertThat(SnapshotManifest.CURRENT_SCHEMA_VERSION).isEqualTo(3);
+        assertThat(store.readManifest(snapshotPath).schemaVersion()).isEqualTo(3);
+    }
+
+    @Test
+    void versionThreeRoundTripsTemporalStateAndManifestMetadata() {
+        var store = new FileSnapshotStore();
+        var snapshotPath = tempDir.resolve("repository.snapshot.json");
+        var now = Instant.parse("2026-04-12T08:00:00Z");
+        var assertion = temporalAssertion("a1", now);
+        var state = new TemporalSnapshot(
+            List.of(assertion),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new ProjectionEvent(
+                "ws-1", "event-1", "edge-1", "a1", assertion.factId(), ProjectionEvent.UPSERT,
+                "outbox-key-1", 1L, 7L, 0, null, 0L, 1L, now, false
+            ))
+        );
+        var snapshot = new SnapshotStore.Snapshot(
+            List.of(), List.of(), List.of(), List.of(), Map.of(),
+            List.of(), List.of(), List.of(), List.of(), List.of(),
+            Map.of("ws-1", state)
+        );
+
+        store.save(snapshotPath, snapshot);
+
+        var manifest = store.readManifest(snapshotPath);
+        assertThat(manifest.schemaVersion()).isEqualTo(SnapshotManifest.CURRENT_SCHEMA_VERSION);
+        assertThat(manifest.temporalSchemaVersion()).isEqualTo(TemporalStateStore.SCHEMA_VERSION);
+        assertThat(manifest.assertionCount()).isEqualTo(1);
+        assertThat(manifest.edgeCount()).isZero();
+        assertThat(manifest.documentValidityCount()).isZero();
+        assertThat(manifest.contractHashes()).isEmpty();
+        assertThat(manifest.outboxHighWatermark()).isEqualTo(7L);
+        assertThat(store.load(snapshotPath)).isEqualTo(snapshot);
+    }
+
+    @Test
+    void versionTwoManifestIgnoresTemporalStateInPayload() throws Exception {
+        var store = new FileSnapshotStore();
+        var snapshotPath = tempDir.resolve("repository.snapshot.json");
+        var now = Instant.parse("2026-04-12T08:00:00Z");
+        var state = new TemporalSnapshot(
+            List.of(temporalAssertion("a1", now)),
+            List.of(), List.of(), List.of(), List.of(), List.of(), List.of()
+        );
+        var snapshot = new SnapshotStore.Snapshot(
+            List.of(), List.of(), List.of(), List.of(), Map.of(),
+            List.of(), List.of(), List.of(), List.of(), List.of(),
+            Map.of("ws-1", state)
+        );
+        store.save(snapshotPath, snapshot);
+        var manifest = store.readManifest(snapshotPath);
+        Files.writeString(snapshotPath, """
+            {"schemaVersion":2,"createdAt":"2026-04-12T08:00:00Z","payloadFile":"%s"}
+            """.formatted(manifest.payloadFile()));
+
+        var loaded = store.load(snapshotPath);
+
+        assertThat(loaded.temporalStates()).isEmpty();
+        assertThat(loaded).isEqualTo(new SnapshotStore.Snapshot(
+            List.of(), List.of(), List.of(), List.of(), Map.of(),
+            List.of(), List.of(), List.of(), List.of(), List.of()
+        ));
     }
 
     @Test
@@ -187,13 +260,13 @@ class FileSnapshotStoreTest {
 
         assertThatThrownBy(() -> {
             Files.writeString(snapshotPath, """
-                {"schemaVersion":3,"createdAt":"2026-04-12T08:00:00Z",
+                {"schemaVersion":4,"createdAt":"2026-04-12T08:00:00Z",
                  "payloadFile":"repository.snapshot.payload.json"}
                 """);
             store.load(snapshotPath);
         })
             .isInstanceOf(StorageException.class)
-            .hasMessageContaining("Unsupported snapshot schema version 3")
+            .hasMessageContaining("Unsupported snapshot schema version 4")
             .hasMessageContaining("Upgrade the SDK");
     }
 
@@ -218,6 +291,24 @@ class FileSnapshotStoreTest {
         })
             .isInstanceOf(StorageException.class)
             .hasMessageContaining("Failed to read snapshot manifest");
+    }
+
+    private static RelationAssertion temporalAssertion(String assertionId, Instant now) {
+        List<AssertionParticipant> participants = List.of(
+            new AssertionParticipant(AssertionParticipant.SUBJECT, "A", 0, "Person"),
+            new AssertionParticipant(AssertionParticipant.OBJECT, "B", 0, "Company")
+        );
+        return RelationAssertion.builder()
+            .assertionId(assertionId)
+            .factId(FactIdentity.factId("ws-1", "RELATED_TO", Directionality.DIRECTED, participants))
+            .idempotencyKey("key-" + assertionId)
+            .workspaceId("ws-1")
+            .relationType("RELATED_TO")
+            .directionality(Directionality.DIRECTED)
+            .participants(participants)
+            .validFrom(now)
+            .recordedAt(now)
+            .build();
     }
 
     private static SnapshotStore.Snapshot snapshotWithAttributes() {

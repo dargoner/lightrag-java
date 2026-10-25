@@ -18,6 +18,12 @@ import io.github.lightrag.storage.TaskDocumentStore;
 import io.github.lightrag.storage.TaskStageStore;
 import io.github.lightrag.storage.TaskStore;
 import io.github.lightrag.storage.VectorStore;
+import io.github.lightrag.temporal.DocumentValidityStore;
+import io.github.lightrag.temporal.RelationAssertionStore;
+import io.github.lightrag.temporal.RelationProjectionOutbox;
+import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.TemporalGraphView;
+import io.github.lightrag.temporal.projection.DefaultTemporalGraphView;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -47,6 +53,10 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
     private final LlmCacheStore llmCacheStore;
     private final DocumentGraphSnapshotStore documentGraphSnapshotStore;
     private final DocumentGraphJournalStore documentGraphJournalStore;
+    private final RelationAssertionStore relationAssertionStore;
+    private final DocumentValidityStore documentValidityStore;
+    private final RelationProjectionOutbox relationProjectionOutbox;
+    private final RelationProjectionStore relationProjectionStore;
     private final java.util.Set<String> trackedDocumentGraphIds;
     private final boolean exposeTransactionalVectorStore;
 
@@ -159,6 +169,10 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
             new PostgresDocumentGraphJournalStore(this.dataSource, this.config, this.workspaceId),
             trackedDocumentGraphIds
         );
+        this.relationAssertionStore = new PostgresRelationAssertionStore(this.dataSource, this.config);
+        this.documentValidityStore = new PostgresDocumentValidityStore(this.dataSource, this.config);
+        this.relationProjectionOutbox = new PostgresRelationProjectionOutbox(this.dataSource, this.config);
+        this.relationProjectionStore = new PostgresRelationProjectionStore(this.dataSource, this.config);
     }
 
     @Override
@@ -209,6 +223,41 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
     @Override
     public DocumentGraphJournalStore documentGraphJournalStore() {
         return documentGraphJournalStore;
+    }
+
+    @Override
+    public Optional<RelationAssertionStore> relationAssertionStore() {
+        return Optional.of(relationAssertionStore);
+    }
+
+    @Override
+    public Optional<DocumentValidityStore> documentValidityStore() {
+        return Optional.of(documentValidityStore);
+    }
+
+    @Override
+    public Optional<RelationProjectionOutbox> relationProjectionOutbox() {
+        return Optional.of(relationProjectionOutbox);
+    }
+
+    @Override
+    public Optional<RelationProjectionStore> relationProjectionStore() {
+        return Optional.of(relationProjectionStore);
+    }
+
+    /**
+     * Builds a temporal view over the shared projection and assertion stores.
+     */
+    public TemporalGraphView temporalGraphView(String workspaceId) {
+        new WorkspaceScope(Objects.requireNonNull(workspaceId, "workspaceId"));
+        return new DefaultTemporalGraphView(
+            relationProjectionStore,
+            relationAssertionStore,
+            documentValidityStore,
+            java.time.Instant::now,
+            null,
+            relationProjectionOutbox
+        );
     }
 
     @Override
@@ -351,6 +400,26 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
                         }
 
                         @Override
+                        public Optional<RelationAssertionStore> relationAssertionStore() {
+                            return Optional.of(new PostgresRelationAssertionStore(connectionAccess, config));
+                        }
+
+                        @Override
+                        public Optional<DocumentValidityStore> documentValidityStore() {
+                            return Optional.of(new PostgresDocumentValidityStore(connectionAccess, config));
+                        }
+
+                        @Override
+                        public Optional<RelationProjectionOutbox> relationProjectionOutbox() {
+                            return Optional.of(new PostgresRelationProjectionOutbox(connectionAccess, config));
+                        }
+
+                        @Override
+                        public Optional<RelationProjectionStore> relationProjectionStore() {
+                            return Optional.of(new PostgresRelationProjectionStore(connectionAccess, config));
+                        }
+
+                        @Override
                         public Optional<GraphStore> transactionalGraphStore() {
                             return Optional.of(new PostgresGraphStore(connectionAccess, config, workspaceId));
                         }
@@ -460,6 +529,18 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
     }
 
     private void truncateAll(Connection connection) throws SQLException {
+        deleteWorkspaceRows(connection, "relation_edge_projection");
+        deleteWorkspaceRows(connection, "relation_projection_outbox");
+        deleteWorkspaceRows(connection, "document_provision_validity");
+        deleteWorkspaceRows(connection, "document_lifecycle_event");
+        deleteWorkspaceRows(connection, "document_validity");
+        deleteWorkspaceRows(connection, "alias_version");
+        deleteWorkspaceRows(connection, "entity_alias_map");
+        deleteWorkspaceRows(connection, "relation_assertion_evidence");
+        deleteWorkspaceRows(connection, "relation_assertion_participant");
+        deleteWorkspaceRows(connection, "assertion_cardinality_guard");
+        deleteWorkspaceRows(connection, "assertion_supersede_link");
+        deleteWorkspaceRows(connection, "relation_assertion");
         deleteWorkspaceRows(connection, "entity_chunks");
         deleteWorkspaceRows(connection, "entity_aliases");
         deleteWorkspaceRows(connection, "relations");
@@ -584,7 +665,7 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
         }
 
         private List<String> statements() {
-            return List.of(
+            var statements = new java.util.ArrayList<String>(List.of(
                 """
                     CREATE TABLE IF NOT EXISTS %s (
                         workspace_id TEXT NOT NULL,
@@ -670,14 +751,14 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
                         PRIMARY KEY (workspace_id, relation_id, chunk_id)
                     )
                     """.formatted(config.qualifiedTableName("relation_chunks")),
-                dropConstraintSql("chunks", config.tableName("chunks") + "_document_id_fkey"),
-                dropConstraintSql("entity_aliases", config.tableName("entity_aliases") + "_entity_id_fkey"),
-                dropConstraintSql("entity_chunks", config.tableName("entity_chunks") + "_entity_id_fkey"),
-                dropConstraintSql("entity_chunks", config.tableName("entity_chunks") + "_chunk_id_fkey"),
-                dropConstraintSql("relations", config.tableName("relations") + "_source_entity_id_fkey"),
-                dropConstraintSql("relations", config.tableName("relations") + "_target_entity_id_fkey"),
-                dropConstraintSql("relation_chunks", config.tableName("relation_chunks") + "_relation_id_fkey"),
-                dropConstraintSql("relation_chunks", config.tableName("relation_chunks") + "_chunk_id_fkey"),
+                dropConstraintSql("chunks", config.constraintName("chunks", "document_id_fkey")),
+                dropConstraintSql("entity_aliases", config.constraintName("entity_aliases", "entity_id_fkey")),
+                dropConstraintSql("entity_chunks", config.constraintName("entity_chunks", "entity_id_fkey")),
+                dropConstraintSql("entity_chunks", config.constraintName("entity_chunks", "chunk_id_fkey")),
+                dropConstraintSql("relations", config.constraintName("relations", "source_entity_id_fkey")),
+                dropConstraintSql("relations", config.constraintName("relations", "target_entity_id_fkey")),
+                dropConstraintSql("relation_chunks", config.constraintName("relation_chunks", "relation_id_fkey")),
+                dropConstraintSql("relation_chunks", config.constraintName("relation_chunks", "chunk_id_fkey")),
                 """
                     CREATE TABLE IF NOT EXISTS %s (
                         workspace_id TEXT NOT NULL,
@@ -812,7 +893,9 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
                         PRIMARY KEY (workspace_id, document_id, chunk_id)
                     )
                     """.formatted(config.qualifiedTableName("chunk_graph_journals"))
-            );
+            ));
+            statements.addAll(PostgresSchemaManager.temporalStatements(config));
+            return List.copyOf(statements);
         }
 
         private String dropConstraintSql(String tableName, String constraintName) {

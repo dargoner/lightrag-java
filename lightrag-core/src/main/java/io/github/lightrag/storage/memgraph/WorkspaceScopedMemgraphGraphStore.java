@@ -1,7 +1,9 @@
 package io.github.lightrag.storage.memgraph;
 
 import io.github.lightrag.api.WorkspaceScope;
+import io.github.lightrag.storage.neo4j.CypherTemporalProjectionStore;
 import io.github.lightrag.storage.neo4j.WorkspaceScopedNeo4jGraphStore;
+import io.github.lightrag.temporal.ProjectionCapability;
 import org.neo4j.driver.Driver;
 import org.neo4j.driver.SessionConfig;
 
@@ -36,6 +38,11 @@ public final class WorkspaceScopedMemgraphGraphStore extends WorkspaceScopedNeo4
     }
 
     @Override
+    protected ProjectionCapability temporalProjectionCapability() {
+        return CypherTemporalProjectionStore.memgraphCapability();
+    }
+
+    @Override
     protected List<String> bootstrapStatements() {
         return List.of(
             """
@@ -43,7 +50,17 @@ public final class WorkspaceScopedMemgraphGraphStore extends WorkspaceScopedNeo4
             FOR (entity:%s) REQUIRE entity.scopedId IS UNIQUE
             """.formatted(ENTITY_LABEL),
             "CREATE INDEX ON :Entity(scopedId)",
-            "CREATE INDEX ON :Entity(workspaceId)"
+            "CREATE INDEX ON :Entity(workspaceId)",
+            """
+            CREATE CONSTRAINT memgraph_temporal_edge_version_scoped_id IF NOT EXISTS
+            FOR (guard:%s) REQUIRE guard.scopedId IS UNIQUE
+            """.formatted(CypherTemporalProjectionStore.GUARD_LABEL),
+            "CREATE INDEX ON :TemporalEdgeVersion(workspaceId)",
+            quarantineRevisionConsolidationStatement(),
+            """
+            CREATE CONSTRAINT memgraph_temporal_quarantine_revision_workspace IF NOT EXISTS
+            FOR (state:%s) REQUIRE state.workspaceId IS UNIQUE
+            """.formatted(CypherTemporalProjectionStore.QUARANTINE_REVISION_LABEL)
         );
     }
 }

@@ -1,5 +1,7 @@
 package io.github.lightrag.storage;
 
+import io.github.lightrag.temporal.RelationProjectionStore;
+
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -7,6 +9,15 @@ import java.util.Optional;
 
 public interface GraphStorageAdapter extends AutoCloseable {
     GraphStore graphStore();
+
+    /**
+     * Predicate-level temporal projection owned by the graph backend, when that backend can store
+     * conditional edge revisions. Empty means the coordinator must fall back to the relational
+     * projection table or report {@code TEMPORAL_UNSUPPORTED}.
+     */
+    default Optional<RelationProjectionStore> relationProjectionStore() {
+        return Optional.empty();
+    }
 
     GraphSnapshot captureSnapshot();
 

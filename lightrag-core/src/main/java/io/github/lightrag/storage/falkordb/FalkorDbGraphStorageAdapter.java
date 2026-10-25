@@ -2,6 +2,7 @@ package io.github.lightrag.storage.falkordb;
 
 import io.github.lightrag.storage.GraphStorageAdapter;
 import io.github.lightrag.storage.GraphStore;
+import io.github.lightrag.temporal.RelationProjectionStore;
 
 import java.util.Collection;
 import java.util.List;
@@ -20,6 +21,7 @@ import java.util.stream.Collectors;
  */
 public final class FalkorDbGraphStorageAdapter implements GraphStorageAdapter {
     private final FalkorDbGraphStore graphStore;
+    private final RelationProjectionStore temporalProjectionStore;
 
     /** Creates the store (and its driver) for the workspace; both are closed by {@link #close()}. */
     public FalkorDbGraphStorageAdapter(FalkorDbGraphConfig config, String workspaceId) {
@@ -29,11 +31,17 @@ public final class FalkorDbGraphStorageAdapter implements GraphStorageAdapter {
     /** Takes over the given store; ownership transfers to this adapter. */
     public FalkorDbGraphStorageAdapter(FalkorDbGraphStore graphStore) {
         this.graphStore = Objects.requireNonNull(graphStore, "graphStore");
+        this.temporalProjectionStore = graphStore.temporalRelationProjectionStore();
     }
 
     @Override
     public GraphStore graphStore() {
         return graphStore;
+    }
+
+    @Override
+    public Optional<RelationProjectionStore> relationProjectionStore() {
+        return Optional.ofNullable(temporalProjectionStore);
     }
 
     @Override

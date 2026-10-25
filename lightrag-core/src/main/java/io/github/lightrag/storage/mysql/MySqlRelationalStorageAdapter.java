@@ -16,6 +16,12 @@ import io.github.lightrag.storage.SnapshotStore;
 import io.github.lightrag.storage.TaskDocumentStore;
 import io.github.lightrag.storage.TaskStageStore;
 import io.github.lightrag.storage.TaskStore;
+import io.github.lightrag.temporal.DocumentValidityStore;
+import io.github.lightrag.temporal.RelationAssertionStore;
+import io.github.lightrag.temporal.RelationProjectionOutbox;
+import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.TemporalGraphView;
+import io.github.lightrag.temporal.projection.DefaultTemporalGraphView;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -23,6 +29,7 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentSkipListSet;
 
 public final class MySqlRelationalStorageAdapter implements RelationalStorageAdapter {
@@ -43,6 +50,10 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
     private final LlmCacheStore llmCacheStore;
     private final DocumentGraphSnapshotStore documentGraphSnapshotStore;
     private final DocumentGraphJournalStore documentGraphJournalStore;
+    private final RelationAssertionStore relationAssertionStore;
+    private final DocumentValidityStore documentValidityStore;
+    private final RelationProjectionOutbox relationProjectionOutbox;
+    private final RelationProjectionStore relationProjectionStore;
     private final java.util.Set<String> trackedDocumentGraphIds;
 
     public MySqlRelationalStorageAdapter(
@@ -104,6 +115,10 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
             new MySqlDocumentGraphJournalStore(this.dataSource, this.config, this.workspaceId),
             trackedDocumentGraphIds
         );
+        this.relationAssertionStore = new MySqlRelationAssertionStore(this.dataSource, this.config);
+        this.documentValidityStore = new MySqlDocumentValidityStore(this.dataSource, this.config);
+        this.relationProjectionOutbox = new MySqlRelationProjectionOutbox(this.dataSource, this.config);
+        this.relationProjectionStore = new MySqlRelationProjectionStore(this.dataSource, this.config);
     }
 
     @Override
@@ -157,6 +172,41 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
     }
 
     @Override
+    public Optional<RelationAssertionStore> relationAssertionStore() {
+        return Optional.of(relationAssertionStore);
+    }
+
+    @Override
+    public Optional<DocumentValidityStore> documentValidityStore() {
+        return Optional.of(documentValidityStore);
+    }
+
+    @Override
+    public Optional<RelationProjectionOutbox> relationProjectionOutbox() {
+        return Optional.of(relationProjectionOutbox);
+    }
+
+    @Override
+    public Optional<RelationProjectionStore> relationProjectionStore() {
+        return Optional.of(relationProjectionStore);
+    }
+
+    /**
+     * Builds a temporal view over the shared projection and assertion stores.
+     */
+    public TemporalGraphView temporalGraphView(String workspaceId) {
+        new WorkspaceScope(Objects.requireNonNull(workspaceId, "workspaceId"));
+        return new DefaultTemporalGraphView(
+            relationProjectionStore,
+            relationAssertionStore,
+            documentValidityStore,
+            java.time.Instant::now,
+            null,
+            relationProjectionOutbox
+        );
+    }
+
+    @Override
     public SnapshotStore.Snapshot captureSnapshot() {
         var documents = documentStore.list();
         var documentStatuses = documentStatusStore.list();
@@ -186,6 +236,18 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
         var source = toRelationalRestoreSnapshot(Objects.requireNonNull(snapshot, "snapshot"));
         try (var connection = dataSource.getConnection()) {
             withTransaction(connection, () -> {
+                deleteWorkspaceRows(connection, "relation_edge_projection");
+                deleteWorkspaceRows(connection, "relation_projection_outbox");
+                deleteWorkspaceRows(connection, "document_provision_validity");
+                deleteWorkspaceRows(connection, "document_lifecycle_event");
+                deleteWorkspaceRows(connection, "document_validity");
+                deleteWorkspaceRows(connection, "alias_version");
+                deleteWorkspaceRows(connection, "entity_alias_map");
+                deleteWorkspaceRows(connection, "relation_assertion_evidence");
+                deleteWorkspaceRows(connection, "relation_assertion_participant");
+                deleteWorkspaceRows(connection, "assertion_cardinality_guard");
+                deleteWorkspaceRows(connection, "assertion_supersede_link");
+                deleteWorkspaceRows(connection, "relation_assertion");
                 deleteWorkspaceRows(connection, "chunk_graph_journals");
                 deleteWorkspaceRows(connection, "document_graph_journals");
                 deleteWorkspaceRows(connection, "chunk_graph_snapshots");
@@ -268,6 +330,26 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
                 @Override
                 public TaskDocumentStore taskDocumentStore() {
                     return new MySqlTaskDocumentStore(connectionAccess, config, workspaceId);
+                }
+
+                @Override
+                public Optional<RelationAssertionStore> relationAssertionStore() {
+                    return Optional.of(new MySqlRelationAssertionStore(connectionAccess, config));
+                }
+
+                @Override
+                public Optional<DocumentValidityStore> documentValidityStore() {
+                    return Optional.of(new MySqlDocumentValidityStore(connectionAccess, config));
+                }
+
+                @Override
+                public Optional<RelationProjectionOutbox> relationProjectionOutbox() {
+                    return Optional.of(new MySqlRelationProjectionOutbox(connectionAccess, config));
+                }
+
+                @Override
+                public Optional<RelationProjectionStore> relationProjectionStore() {
+                    return Optional.of(new MySqlRelationProjectionStore(connectionAccess, config));
                 }
             }));
         } catch (SQLException exception) {

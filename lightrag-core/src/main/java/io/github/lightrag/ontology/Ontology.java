@@ -213,6 +213,7 @@ public record Ontology(
                     longerLabel(x.name(), y.name()),
                     x.type(),
                     longerDescription(x.description(), y.description()),
+                    PropertyConstraints.merge(x.constraints(), y.constraints(), x.type()),
                     x.sourceBinding() != null ? x.sourceBinding() : y.sourceBinding()
                 );
             });
@@ -252,10 +253,20 @@ public record Ontology(
             if (!entity.parentTypes().isEmpty() || entity.abstractType()) {
                 return true;
             }
+            for (OntologyProperty property : entity.properties()) {
+                if (property.constraints() != null) {
+                    return true;
+                }
+            }
         }
         for (OntologyRelationType relation : relationTypes) {
             if (relation.contract() != null) {
                 return true;
+            }
+            for (OntologyProperty property : relation.properties()) {
+                if (property.constraints() != null) {
+                    return true;
+                }
             }
         }
         return false;
