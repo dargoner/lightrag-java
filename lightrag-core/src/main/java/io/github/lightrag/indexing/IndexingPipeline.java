@@ -94,6 +94,7 @@ public final class IndexingPipeline {
     private final boolean sectionContextEnabled;
     private final OntologyExtractionOverlay ontologyExtractionOverlay;
     private final Ontology attributeProjectionOntology;
+    private final AssertionIngestWriter assertionIngestWriter;
     private final Object storageMutationMonitor = new Object();
 
     public IndexingPipeline(
@@ -759,6 +760,83 @@ public final class IndexingPipeline {
         OntologyExtractionOverlay ontologyExtractionOverlay,
         Ontology attributeProjectionOntology
     ) {
+        this(
+            extractionModel,
+            summaryModel,
+            embeddingModel,
+            storageProvider,
+            snapshotPath,
+            chunker,
+            documentParsingOrchestrator,
+            embeddingBatchSize,
+            maxParallelInsert,
+            chunkExtractParallelism,
+            entityExtractMaxGleaning,
+            maxExtractInputTokens,
+            entityExtractionLanguage,
+            entityTypes,
+            graphExtractionEnabled,
+            relationTypes,
+            graphExtractionExamples,
+            embeddingSemanticMergeEnabled,
+            embeddingSemanticMergeThreshold,
+            extractionRefinementOptions,
+            progressListener,
+            descriptionSummarizer,
+            maxSourceIdsPerEntity,
+            maxSourceIdsPerRelation,
+            sourceIdsLimitMethod,
+            maxFilePaths,
+            entityExtractMaxRecords,
+            entityExtractMaxEntities,
+            kgExtractionValidator,
+            sectionContextEnabled,
+            ontologyExtractionOverlay,
+            attributeProjectionOntology,
+            null
+        );
+    }
+
+    /**
+     * Creates the pipeline bound to the workspace behind {@code storageProvider}. The workspace id
+     * is required to persist temporal assertions and their predicate-edge projections; without it
+     * the pipeline stays graph-only.
+     */
+    public IndexingPipeline(
+        ChatModel extractionModel,
+        ChatModel summaryModel,
+        EmbeddingModel embeddingModel,
+        AtomicStorageProvider storageProvider,
+        Path snapshotPath,
+        Chunker chunker,
+        DocumentParsingOrchestrator documentParsingOrchestrator,
+        int embeddingBatchSize,
+        int maxParallelInsert,
+        int chunkExtractParallelism,
+        int entityExtractMaxGleaning,
+        int maxExtractInputTokens,
+        String entityExtractionLanguage,
+        List<String> entityTypes,
+        boolean graphExtractionEnabled,
+        List<String> relationTypes,
+        List<GraphExtractionExample> graphExtractionExamples,
+        boolean embeddingSemanticMergeEnabled,
+        double embeddingSemanticMergeThreshold,
+        ExtractionRefinementOptions extractionRefinementOptions,
+        IndexingProgressListener progressListener,
+        DescriptionSummarizer descriptionSummarizer,
+        int maxSourceIdsPerEntity,
+        int maxSourceIdsPerRelation,
+        SourceIdLimits.Method sourceIdsLimitMethod,
+        int maxFilePaths,
+        int entityExtractMaxRecords,
+        int entityExtractMaxEntities,
+        KgExtractionValidator kgExtractionValidator,
+        boolean sectionContextEnabled,
+        OntologyExtractionOverlay ontologyExtractionOverlay,
+        Ontology attributeProjectionOntology,
+        String workspaceId
+    ) {
         this.attributeProjectionOntology = attributeProjectionOntology;
         this.kgExtractionValidator = kgExtractionValidator;
         this.sectionContextEnabled = sectionContextEnabled;
@@ -850,6 +928,12 @@ public final class IndexingPipeline {
             this.storageProvider,
             this.maxSourceIdsPerEntity,
             this.maxSourceIdsPerRelation
+        );
+        this.assertionIngestWriter = AssertionIngestWriter.create(
+            workspaceId,
+            this.storageProvider,
+            this.attributeProjectionOntology,
+            this.ontologyExtractionOverlay.mode()
         );
     }
 
@@ -1639,6 +1723,11 @@ public final class IndexingPipeline {
             });
         }
         progressListener.onStageSucceeded(io.github.lightrag.api.TaskStage.COMMITTING, "materialized graph and committed final state");
+        if (assertionIngestWriter != null) {
+            assertionIngestWriter.write(
+                computed.source().id(), computed.graph(), computed.extractions()
+            );
+        }
         if (publishChunkEvents) {
             for (var chunk : computed.prepared().chunks()) {
                 progressListener.onChunkSucceeded(

@@ -51,6 +51,10 @@ public final class PostgresDocumentValidityStore implements DocumentValidityStor
             + "supersedes_document_id, superseded_by_document_id, amends_document_ids_json, "
             + "source_chunk_id, updated_at_ms";
 
+    private static final String VALIDITY_INSERT_IF_ABSENT =
+        "INSERT INTO %s (" + VALIDITY_COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+            + "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (workspace_id, document_id) DO NOTHING";
+
     private static final String VALIDITY_UPSERT =
         "INSERT INTO %s (" + VALIDITY_COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
             + "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (workspace_id, document_id) DO UPDATE SET "
@@ -113,6 +117,42 @@ public final class PostgresDocumentValidityStore implements DocumentValidityStor
 
     public DocumentValidity upsertMetadata(DocumentValidity metadata) {
         return upsert(metadata);
+    }
+
+    @Override
+    public boolean insertIfAbsent(DocumentValidity validity) {
+        var value = Objects.requireNonNull(validity, "validity");
+        return connectionAccess.withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                VALIDITY_INSERT_IF_ABSENT.formatted(validityTable)
+            )) {
+                bindValidity(statement, value);
+                return statement.executeUpdate() > 0;
+            }
+        });
+    }
+
+    @Override
+    public boolean deleteAll(String workspaceId, String documentId) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(documentId, "documentId");
+        return connectionAccess.withConnection(connection -> inTransaction(connection, () -> {
+            deleteByDocument(connection, provisionTable, workspaceId, documentId);
+            deleteByDocument(connection, eventTable, workspaceId, documentId);
+            return deleteByDocument(connection, validityTable, workspaceId, documentId) > 0;
+        }));
+    }
+
+    private static int deleteByDocument(
+        Connection connection, String table, String workspaceId, String documentId
+    ) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            "DELETE FROM " + table + " WHERE workspace_id = ? AND document_id = ?"
+        )) {
+            statement.setString(1, workspaceId);
+            statement.setString(2, documentId);
+            return statement.executeUpdate();
+        }
     }
 
     @Override
@@ -554,13 +594,21 @@ public final class PostgresDocumentValidityStore implements DocumentValidityStor
     }
 
     private void writeValidity(Connection connection, DocumentValidity validity) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            VALIDITY_UPSERT.formatted(validityTable)
+        )) {
+            bindValidity(statement, validity);
+            statement.executeUpdate();
+        }
+    }
+
+    private void bindValidity(PreparedStatement statement, DocumentValidity validity)
+        throws SQLException {
         List<TimeInterval> windows = validity.inForceWindows();
         Instant first = firstInForce(windows);
         Instant last = lastInForce(windows);
         TimeInterval current = currentWindow(windows, Instant.now());
-        try (PreparedStatement statement = connection.prepareStatement(
-            VALIDITY_UPSERT.formatted(validityTable)
-        )) {
+        {
             int index = 1;
             statement.setString(index++, validity.workspaceId());
             statement.setString(index++, validity.documentId());
@@ -594,7 +642,6 @@ public final class PostgresDocumentValidityStore implements DocumentValidityStor
             );
             statement.setString(index++, validity.sourceChunkId());
             PostgresTemporalCodec.setInstant(statement, index, Instant.now());
-            statement.executeUpdate();
         }
     }
 

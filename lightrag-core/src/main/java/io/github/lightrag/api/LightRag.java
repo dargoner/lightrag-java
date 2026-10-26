@@ -1497,7 +1497,8 @@ public final class LightRag implements AutoCloseable {
             kgExtractionValidator,
             config.sectionContextEnabled(),
             ontologyExtractionOverlay,
-            ontologyContext.ontology()
+            ontologyContext.ontology(),
+            scope.workspaceId()
         );
     }
 
@@ -1650,7 +1651,8 @@ public final class LightRag implements AutoCloseable {
             kgExtractionValidator,
             config.sectionContextEnabled(),
             ontologyExtractionOverlay,
-            ontologyContext.ontology()
+            ontologyContext.ontology(),
+            scope.workspaceId()
         );
     }
 

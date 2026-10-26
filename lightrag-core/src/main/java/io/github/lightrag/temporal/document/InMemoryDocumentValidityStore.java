@@ -55,6 +55,32 @@ public final class InMemoryDocumentValidityStore implements DocumentValidityStor
     }
 
     @Override
+    public synchronized boolean insertIfAbsent(DocumentValidity validity) {
+        Objects.requireNonNull(validity, "validity");
+        Map<String, DocumentRecord> byDocument = documents.get(validity.workspaceId());
+        if (byDocument != null && byDocument.containsKey(validity.documentId())) {
+            return false;
+        }
+        upsert(validity);
+        return true;
+    }
+
+    @Override
+    public synchronized boolean deleteAll(String workspaceId, String documentId) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(documentId, "documentId");
+        Map<String, DocumentRecord> byDocument = documents.get(workspaceId);
+        if (byDocument == null) {
+            return false;
+        }
+        boolean removed = byDocument.remove(documentId) != null;
+        if (byDocument.isEmpty()) {
+            documents.remove(workspaceId);
+        }
+        return removed;
+    }
+
+    @Override
     public synchronized Optional<DocumentValidity> find(String workspaceId, String documentId) {
         DocumentRecord record = record(workspaceId, documentId, false);
         if (record == null) {

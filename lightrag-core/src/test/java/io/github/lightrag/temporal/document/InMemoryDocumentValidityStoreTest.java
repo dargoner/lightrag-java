@@ -379,6 +379,40 @@ class InMemoryDocumentValidityStoreTest {
             Instant.parse("2024-12-31T23:59:59Z"), null, 10).items()).hasSize(1);
     }
 
+    @Test
+    void insertIfAbsentNeverOverwritesAnExistingRow() {
+        DocumentValidity original = metadata(WORKSPACE, DOCUMENT, "family-1", "topic-1", "Manual");
+        DocumentValidity derived = new DocumentValidity(
+            WORKSPACE, DOCUMENT, "derived-family", "derived-topic", DocumentType.OTHER,
+            "Derived", null, null, null, null, null,
+            List.of(new TimeInterval(Instant.parse("2020-01-01T00:00:00Z"), null, PRECISION)),
+            PRECISION, null, false, DocumentStatus.UNKNOWN, 0, null, null, List.of(), null);
+
+        assertThat(store.insertIfAbsent(original)).isTrue();
+        assertThat(store.insertIfAbsent(derived)).isFalse();
+
+        DocumentValidity stored = store.find(WORKSPACE, DOCUMENT).orElseThrow();
+        assertThat(stored.title()).isEqualTo("Manual");
+        assertThat(stored.documentType()).isEqualTo(DocumentType.POLICY);
+        assertThat(stored.inForceWindows()).isEmpty();
+    }
+
+    @Test
+    void deleteAllRemovesValidityEventsAndProvisions() {
+        store.appendEvent(event(WORKSPACE, DOCUMENT, "p", 0, DocumentEventType.PUBLISH,
+            "2020-01-01T00:00:00Z", null, "2024-01-01T00:00:00Z", null));
+        store.appendEvent(event(WORKSPACE, DOCUMENT, "s", 1, DocumentEventType.SUSPEND,
+            "2021-01-01T00:00:00Z", null, "2024-01-02T00:00:00Z", "art-1"));
+
+        assertThat(store.provisions(WORKSPACE, DOCUMENT)).isNotEmpty();
+        assertThat(store.deleteAll(WORKSPACE, DOCUMENT)).isTrue();
+
+        assertThat(store.find(WORKSPACE, DOCUMENT)).isEmpty();
+        assertThat(store.events(WORKSPACE, DOCUMENT, null, -1, 10)).isEmpty();
+        assertThat(store.provisions(WORKSPACE, DOCUMENT)).isEmpty();
+        assertThat(store.deleteAll(WORKSPACE, DOCUMENT)).isFalse();
+    }
+
     private static DocumentValidity metadata(
         String workspaceId,
         String documentId,

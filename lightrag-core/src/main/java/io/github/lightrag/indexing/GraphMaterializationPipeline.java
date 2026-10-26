@@ -126,6 +126,7 @@ public final class GraphMaterializationPipeline {
     private final boolean sectionContextEnabled;
     private final OntologyExtractionOverlay ontologyExtractionOverlay;
     private final Ontology attributeProjectionOntology;
+    private final AssertionIngestWriter assertionIngestWriter;
 
     public GraphMaterializationPipeline(
         ChatModel extractionModel,
@@ -517,6 +518,70 @@ public final class GraphMaterializationPipeline {
         OntologyExtractionOverlay ontologyExtractionOverlay,
         Ontology attributeProjectionOntology
     ) {
+        this(
+            extractionModel,
+            embeddingModel,
+            storageProvider,
+            extractionRefinementOptions,
+            snapshotPath,
+            metadataReporter,
+            progressListener,
+            chunkExtractParallelism,
+            entityExtractMaxGleaning,
+            maxExtractInputTokens,
+            entityExtractionLanguage,
+            entityTypes,
+            relationTypes,
+            graphExtractionExamples,
+            cancellationCheckpoint,
+            descriptionSummarizer,
+            maxSourceIdsPerEntity,
+            maxSourceIdsPerRelation,
+            sourceIdsLimitMethod,
+            maxFilePaths,
+            entityExtractMaxRecords,
+            entityExtractMaxEntities,
+            kgExtractionValidator,
+            sectionContextEnabled,
+            ontologyExtractionOverlay,
+            attributeProjectionOntology,
+            null
+        );
+    }
+
+    /**
+     * Creates the pipeline bound to the workspace behind {@code storageProvider}. Rebuilds persist
+     * temporal assertions and their predicate-edge projections only when the workspace is known.
+     */
+    public GraphMaterializationPipeline(
+        ChatModel extractionModel,
+        EmbeddingModel embeddingModel,
+        AtomicStorageProvider storageProvider,
+        ExtractionRefinementOptions extractionRefinementOptions,
+        Path snapshotPath,
+        TaskMetadataReporter metadataReporter,
+        IndexingProgressListener progressListener,
+        int chunkExtractParallelism,
+        int entityExtractMaxGleaning,
+        int maxExtractInputTokens,
+        String entityExtractionLanguage,
+        List<String> entityTypes,
+        List<String> relationTypes,
+        List<GraphExtractionExample> graphExtractionExamples,
+        CancellationCheckpoint cancellationCheckpoint,
+        DescriptionSummarizer descriptionSummarizer,
+        int maxSourceIdsPerEntity,
+        int maxSourceIdsPerRelation,
+        SourceIdLimits.Method sourceIdsLimitMethod,
+        int maxFilePaths,
+        int entityExtractMaxRecords,
+        int entityExtractMaxEntities,
+        KgExtractionValidator kgExtractionValidator,
+        boolean sectionContextEnabled,
+        OntologyExtractionOverlay ontologyExtractionOverlay,
+        Ontology attributeProjectionOntology,
+        String workspaceId
+    ) {
         this.attributeProjectionOntology = attributeProjectionOntology;
         this.kgExtractionValidator = kgExtractionValidator;
         this.sectionContextEnabled = sectionContextEnabled;
@@ -585,6 +650,12 @@ public final class GraphMaterializationPipeline {
             this.storageProvider,
             this.maxSourceIdsPerEntity,
             this.maxSourceIdsPerRelation
+        );
+        this.assertionIngestWriter = AssertionIngestWriter.create(
+            workspaceId,
+            this.storageProvider,
+            this.attributeProjectionOntology,
+            this.ontologyExtractionOverlay.mode()
         );
     }
 
@@ -777,6 +848,13 @@ public final class GraphMaterializationPipeline {
             );
             return null;
         });
+        if (assertionIngestWriter != null) {
+            assertionIngestWriter.write(
+                state.documentId(),
+                state.expectedGraph(),
+                toChunkExtractions(state.chunkSnapshots(), filePathsByChunkId(state.storedChunks()))
+            );
+        }
         long writeAt = System.nanoTime();
         progressListener.onStageSucceeded(io.github.lightrag.api.TaskStage.ENTITY_MATERIALIZATION, "materialized document entities");
         progressListener.onStageSucceeded(io.github.lightrag.api.TaskStage.RELATION_MATERIALIZATION, "materialized document relations");
@@ -870,6 +948,16 @@ public final class GraphMaterializationPipeline {
                 : GraphMaterializationMode.RESUME);
             return null;
         });
+        if (assertionIngestWriter != null) {
+            assertionIngestWriter.write(
+                state.documentId(),
+                chunkGraph,
+                toChunkExtractions(
+                    List.of(chunkSnapshot),
+                    filePathsByChunkId(state.storedChunks())
+                )
+            );
+        }
     }
 
     private void appendSuccessJournals(MaterializationState state, GraphMaterializationMode mode) {

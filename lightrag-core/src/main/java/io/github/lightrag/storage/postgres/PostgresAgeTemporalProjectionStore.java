@@ -468,15 +468,39 @@ public final class PostgresAgeTemporalProjectionStore extends AbstractTemporalPr
     }
 
     private void executeCypher(Connection connection, String cypher) throws SQLException {
-        String sql = "SELECT * FROM ag_catalog.cypher("
-            + PostgresAgeSupport.dollarQuote(schema) + "::name, "
-            + PostgresAgeSupport.dollarQuote(cypher) + "::cstring"
-            + ") AS (value ag_catalog.agtype)";
-        try (Statement statement = connection.createStatement();
-             ResultSet ignored = statement.executeQuery(sql)) {
-            // Consume the full result so a server-side error is surfaced before the transaction commits.
-            while (ignored.next()) {
-                // no row payload is needed
+        // AGE's MERGE rewrite resolves its helper operators through search_path, so the session
+        // needs ag_catalog on it (same reason PostgresAgeGraphStore wraps every Cypher call).
+        // SET LOCAL reverts at commit/rollback and must run inside a transaction block.
+        boolean ownsTransaction = connection.getAutoCommit();
+        if (ownsTransaction) {
+            connection.setAutoCommit(false);
+        }
+        try {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("SET LOCAL search_path = ag_catalog, \"$user\", public");
+            }
+            String sql = "SELECT * FROM ag_catalog.cypher("
+                + PostgresAgeSupport.dollarQuote(schema) + "::name, "
+                + PostgresAgeSupport.dollarQuote(cypher) + "::cstring"
+                + ") AS (value ag_catalog.agtype)";
+            try (Statement statement = connection.createStatement();
+                 ResultSet ignored = statement.executeQuery(sql)) {
+                // Consume the full result so a server-side error is surfaced before the transaction commits.
+                while (ignored.next()) {
+                    // no row payload is needed
+                }
+            }
+            if (ownsTransaction) {
+                connection.commit();
+            }
+        } catch (SQLException failure) {
+            if (ownsTransaction) {
+                connection.rollback();
+            }
+            throw failure;
+        } finally {
+            if (ownsTransaction) {
+                connection.setAutoCommit(true);
             }
         }
     }

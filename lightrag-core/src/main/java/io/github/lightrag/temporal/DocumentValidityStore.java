@@ -11,6 +11,19 @@ public interface DocumentValidityStore {
 
     DocumentValidity upsert(DocumentValidity validity);
 
+    /**
+     * Inserts the validity only when no row exists. Implementations must make the check-and-insert
+     * atomic so a concurrent manual write is never overwritten.
+     *
+     * @return {@code true} when the row was inserted, {@code false} when a row already existed
+     */
+    default boolean insertIfAbsent(DocumentValidity validity) {
+        throw new TemporalValidationException(
+            TemporalDiagnostics.TEMPORAL_UNSUPPORTED,
+            "insertIfAbsent is not supported by " + getClass().getSimpleName()
+        );
+    }
+
     Optional<DocumentValidity> find(String workspaceId, String documentId);
 
     /**
@@ -95,6 +108,20 @@ public interface DocumentValidityStore {
         }
         result.sort((left, right) -> left.documentId().compareTo(right.documentId()));
         return List.copyOf(result);
+    }
+
+    /**
+     * Removes the document's validity together with its lifecycle events and provision rows. This
+     * is a business-document deletion primitive: index rebuilds and re-ingestion keep temporal
+     * state and must not call it.
+     *
+     * @return {@code true} when at least one row was removed
+     */
+    default boolean deleteAll(String workspaceId, String documentId) {
+        throw new TemporalValidationException(
+            TemporalDiagnostics.TEMPORAL_UNSUPPORTED,
+            "deleteAll is not supported by " + getClass().getSimpleName()
+        );
     }
 
     /** Returns the full lifecycle event stream of the workspace, ordered per document. */
