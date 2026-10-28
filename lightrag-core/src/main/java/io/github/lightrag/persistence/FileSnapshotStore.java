@@ -211,7 +211,11 @@ public final class FileSnapshotStore implements SnapshotStore {
                 relation.keywords(),
                 relation.description(),
                 relation.weight(),
-                Map.of()
+                Map.of(),
+                relation.validFromText(), relation.validToText(),
+                relation.validFromQuote(), relation.validToQuote(),
+                relation.evidenceQuote(), relation.sourceSpan(),
+                relation.sourceTextSha256()
             ))
             .toList();
         return new DocumentGraphSnapshotStore.ChunkGraphSnapshot(

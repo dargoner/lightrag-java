@@ -91,7 +91,11 @@ public final class MySqlJsonCodec {
                 relation.keywords(),
                 relation.description(),
                 relation.weight(),
-                canonicalAttributes(relation.attributes())
+                canonicalAttributes(relation.attributes()),
+                relation.validFromText(), relation.validToText(),
+                relation.validFromQuote(), relation.validToQuote(),
+                relation.evidenceQuote(), relation.sourceSpan(),
+                relation.sourceTextSha256()
             ))
             .toList();
     }

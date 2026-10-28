@@ -107,8 +107,39 @@ public interface DocumentGraphSnapshotStore {
         String keywords,
         String description,
         double weight,
-        @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, Object> attributes
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, Object> attributes,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String validFromText,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String validToText,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String validFromQuote,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String validToQuote,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String evidenceQuote,
+        @JsonInclude(JsonInclude.Include.NON_NULL) io.github.lightrag.types.Span sourceSpan,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String sourceTextSha256
     ) {
+        public ExtractedRelationRecord(
+            String sourceEntityName,
+            String targetEntityName,
+            String keywords,
+            String description,
+            double weight,
+            Map<String, Object> attributes,
+            String validFromText,
+            String validToText,
+            String validFromQuote,
+            String validToQuote,
+            String evidenceQuote,
+            io.github.lightrag.types.Span sourceSpan
+        ) {
+            this(sourceEntityName, targetEntityName, keywords, description, weight, attributes,
+                validFromText, validToText, validFromQuote, validToQuote, evidenceQuote, sourceSpan, null);
+        }
+
+        public ExtractedRelationRecord(String sourceEntityName, String targetEntityName, String keywords,
+                                       String description, double weight, Map<String, Object> attributes) {
+            this(sourceEntityName, targetEntityName, keywords, description, weight, attributes,
+                null, null, null, null, null, null, null);
+        }
+
         public ExtractedRelationRecord(
             String sourceEntityName,
             String targetEntityName,
