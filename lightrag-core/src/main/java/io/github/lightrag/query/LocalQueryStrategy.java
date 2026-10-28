@@ -102,19 +102,11 @@ public final class LocalQueryStrategy implements QueryStrategy {
         var limitedRelations = budgeting.limitRelations(matchedRelations, query.maxRelationTokens());
         var graphMs = elapsedMillis(graphStartedAt);
         var chunkStartedAt = System.nanoTime();
-        var matchedChunks = TemporalQuerySupport.filterChunksByDocumentValidity(
-            storageProvider,
-            workspaceId,
-            query.temporal(),
-            QueryMetadataFilterSupport.expandAndFilter(
-                metadataPlan,
-                retrieval.result().chunks().isEmpty()
-                    ? selectKgChunks(limitedEntities, limitedRelations, query, queryVector)
-                    : retainChunks(retrieval.result().chunks(), limitedEntities, limitedRelations),
-                parentChunkExpander,
-                query.chunkTopK()
-            )
-        );
+        var chunkCandidates = retrieval.result().chunks().isEmpty()
+            ? selectKgChunks(limitedEntities, limitedRelations, query, queryVector)
+            : retainChunks(retrieval.result().chunks(), limitedEntities, limitedRelations);
+        var matchedChunks = TemporalQuerySupport.expandAndFilter(storageProvider, workspaceId, query,
+            metadataPlan, chunkCandidates, parentChunkExpander);
         var chunkMs = elapsedMillis(chunkStartedAt);
 
         var context = new QueryContext(
@@ -165,9 +157,6 @@ public final class LocalQueryStrategy implements QueryStrategy {
         if (storageProvider instanceof OneShotRetrievalStore oneShotRetrievalStore) {
             if (!temporalActive) {
                 return new LocalRetrieval(oneShotRetrievalStore.retrieveLocal(entityMatches), true);
-            }
-            if (oneShotRetrievalStore.supportsTemporalRetrieval()) {
-                return new LocalRetrieval(oneShotRetrievalStore.retrieveLocal(entityMatches, temporal), true);
             }
         }
         if (temporalActive) {
@@ -232,33 +221,16 @@ public final class LocalQueryStrategy implements QueryStrategy {
         var scoredRelations = edgesById.values().stream()
             .map(edge -> new ScoredRelation(
                 edge.edgeId(),
-                recordsById.containsKey(edge.edgeId())
-                    ? toRelation(recordsById.get(edge.edgeId()))
-                    : toTemporalRelation(edge),
-                relationScores.getOrDefault(edge.edgeId(), 0.0d)
+                TemporalQuerySupport.toRelation(edge, recordsById.get(edge.edgeId())),
+                relationScores.getOrDefault(edge.edgeId(), 0.0d),
+                List.of(io.github.lightrag.types.EdgeTemporalEvidence.from(edge))
             ))
             .toList();
         var matchedRelations = rankRelationsByTemporalDegree(scoredRelations, view, workspace, spec);
         return new OneShotRetrievalStore.LocalRetrievalResult(matchedEntities, matchedRelations, List.of());
     }
 
-    private static Relation toTemporalRelation(TemporalGraphView.EdgeTemporalView edge) {
-        return new Relation(
-            edge.edgeId(),
-            edge.srcId(),
-            edge.tgtId(),
-            edge.relationType(),
-            "",
-            edge.weight(),
-            "",
-            "",
-            Map.of(
-                "temporal.relationType", edge.relationType(),
-                "temporal.status", edge.status().name(),
-                "temporal.assertionIds", edge.assertionIds()
-            )
-        );
-    }
+
 
     /**
      * Upstream ranks local edges by (rank, weight) descending, where rank is the combined
@@ -348,6 +320,9 @@ public final class LocalQueryStrategy implements QueryStrategy {
         QueryRequest query,
         List<Double> queryVector
     ) {
+        if (TemporalQuerySupport.isActive(query)) {
+            return TemporalQuerySupport.selectFactChunks(storageProvider, workspaceId, query, matchedRelations, queryVector);
+        }
         var selection = KgChunkSelector.select(
             query.chunkPickMethod(),
             query.relatedChunkNumber(),

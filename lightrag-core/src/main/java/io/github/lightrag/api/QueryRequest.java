@@ -376,6 +376,39 @@ public record QueryRequest(
         private KgChunkPickMethod chunkPickMethod = DEFAULT_KG_CHUNK_PICK_METHOD;
         private TemporalQuerySpec temporal = TemporalQuerySpec.none();
 
+        public static Builder from(QueryRequest request) {
+            Objects.requireNonNull(request, "request");
+            var builder = new Builder();
+            builder.query = request.query();
+            builder.mode = request.mode();
+            builder.topK = request.topK();
+            builder.chunkTopK = request.chunkTopK();
+            builder.maxEntityTokens = request.maxEntityTokens();
+            builder.maxRelationTokens = request.maxRelationTokens();
+            builder.maxTotalTokens = request.maxTotalTokens();
+            builder.maxHop = request.maxHop();
+            builder.pathTopK = request.pathTopK();
+            builder.multiHopEnabled = request.multiHopEnabled();
+            builder.responseType = request.responseType();
+            builder.enableRerank = request.enableRerank();
+            builder.onlyNeedContext = request.onlyNeedContext();
+            builder.onlyNeedPrompt = request.onlyNeedPrompt();
+            builder.includeReferences = request.includeReferences();
+            builder.stream = request.stream();
+            builder.modelFunc = request.modelFunc();
+            builder.userPrompt = request.userPrompt();
+            builder.hlKeywords = request.hlKeywords();
+            builder.llKeywords = request.llKeywords();
+            builder.conversationHistory = request.conversationHistory();
+            builder.metadataFilters = request.metadataFilters();
+            builder.metadataConditions = request.metadataConditions();
+            builder.disableUserPromptPrefix = request.disableUserPromptPrefix();
+            builder.relatedChunkNumber = request.relatedChunkNumber();
+            builder.chunkPickMethod = request.chunkPickMethod();
+            builder.temporal = request.temporal();
+            return builder;
+        }
+
         public Builder query(String query) {
             this.query = query;
             return this;

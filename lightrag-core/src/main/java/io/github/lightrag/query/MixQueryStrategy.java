@@ -71,7 +71,7 @@ public final class MixQueryStrategy implements QueryStrategy {
         var temporalActive = TemporalQuerySupport.isActive(query);
         if (storageProvider instanceof OneShotRetrievalStore oneShotRetrievalStore
             && oneShotRetrievalStore.supportsMixRetrieval()
-            && (!temporalActive || oneShotRetrievalStore.supportsTemporalRetrieval())) {
+            && !temporalActive) {
             return retrieveOneShotMix(query, oneShotRetrievalStore);
         }
         return retrieveBranchingMix(query);
@@ -248,8 +248,8 @@ public final class MixQueryStrategy implements QueryStrategy {
                 .limit(query.chunkTopK())
                 .toList();
             totalMergeFilterMs += elapsedMillis(mergeFilterStartedAt);
-            if (metadataPlan.isEmpty()
-                || matchedChunks.size() >= query.chunkTopK()
+            if ((metadataPlan.isEmpty() && !TemporalQuerySupport.isActive(query))
+                || QueryMetadataFilterSupport.filterChunks(metadataPlan, directChunks).size() >= query.chunkTopK()
                 || firstPass.lastMatchCount() < searchTopK
                 || firstPass.lastMatchCount() <= previousMatchCount
                 || searchTopK == Integer.MAX_VALUE) {
@@ -292,10 +292,8 @@ public final class MixQueryStrategy implements QueryStrategy {
         final boolean oneShotUsed;
         var temporalActive = !query.temporal().disablesAllFilters();
         if (storageProvider instanceof OneShotRetrievalStore oneShotRetrievalStore
-            && (!temporalActive || oneShotRetrievalStore.supportsTemporalRetrieval())) {
-            var retrieved = temporalActive
-                ? oneShotRetrievalStore.retrieveChunks(matches, query.temporal())
-                : oneShotRetrievalStore.retrieveChunks(matches);
+            && !temporalActive) {
+            var retrieved = oneShotRetrievalStore.retrieveChunks(matches);
             for (var chunk : retrieved.chunks()) {
                 directChunks.merge(
                     chunk.chunkId(),

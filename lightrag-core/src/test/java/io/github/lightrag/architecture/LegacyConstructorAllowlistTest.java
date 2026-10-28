@@ -49,7 +49,7 @@ class LegacyConstructorAllowlistTest {
         "src/main/java/io/github/lightrag/indexing/GraphAssembler.java:185 "
             + "new ExtractedEntity -> 4 args",
         "empty placeholder in ensureEntity",
-        "src/main/java/io/github/lightrag/indexing/refinement/DefaultExtractionMergePolicy.java:53 "
+        "src/main/java/io/github/lightrag/indexing/refinement/DefaultExtractionMergePolicy.java:54 "
             + "new ExtractedEntity -> 4 args",
         "empty placeholder in computeIfAbsent",
         "src/main/java/io/github/lightrag/ontology/OntologyConformanceValidator.java:133 "

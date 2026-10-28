@@ -85,8 +85,19 @@ public record QueryResult(
         return Objects.hash(answer, contexts, references, streaming, responseTime, llmGenerated);
     }
 
-    public record Context(String sourceId, String text, String referenceId, String source) {
+    public record Context(String sourceId, String text, String referenceId, String source,
+                          List<io.github.lightrag.types.EdgeTemporalEvidence> edges,
+                          List<String> originChunkIds) {
+        public Context(String sourceId, String text, String referenceId, String source,
+                       List<io.github.lightrag.types.EdgeTemporalEvidence> edges) {
+            this(sourceId, text, referenceId, source, edges, List.of());
+        }
+        public Context(String sourceId, String text, String referenceId, String source) {
+            this(sourceId, text, referenceId, source, List.of(), List.of());
+        }
         public Context {
+            edges = edges == null ? List.of() : List.copyOf(edges);
+            originChunkIds = originChunkIds == null ? List.of() : List.copyOf(originChunkIds);
             sourceId = Objects.requireNonNull(sourceId, "sourceId");
             text = Objects.requireNonNull(text, "text");
             referenceId = Objects.requireNonNull(referenceId, "referenceId");

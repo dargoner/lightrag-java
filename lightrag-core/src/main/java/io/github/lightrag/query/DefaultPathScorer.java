@@ -80,7 +80,8 @@ public final class DefaultPathScorer implements PathScorer {
             path.relationEndpoints(),
             path.supportingChunkIds(),
             path.hopCount(),
-            Math.max(score, 0.0d)
+            Math.max(score, 0.0d),
+            path.edges()
         );
     }
 

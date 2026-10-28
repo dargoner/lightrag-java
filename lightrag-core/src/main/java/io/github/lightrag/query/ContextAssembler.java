@@ -48,8 +48,14 @@ public final class ContextAssembler {
 
     public List<QueryResult.Context> toContexts(QueryContext context) {
         return Objects.requireNonNull(context, "context").matchedChunks().stream()
-            .map(chunk -> new QueryResult.Context(chunk.chunkId(), chunk.chunk().text()))
+            .map(chunk -> new QueryResult.Context(chunk.chunkId(), chunk.chunk().text(), "", "",
+                chunk.edges(), originOf(chunk)))
             .toList();
+    }
+
+    /** A directly delivered chunk proves itself; expanded parents carry their child origins. */
+    static List<String> originOf(ScoredChunk chunk) {
+        return chunk.originChunkIds().isEmpty() ? List.of(chunk.chunkId()) : chunk.originChunkIds();
     }
 
     static String approxChunkProjection(ScoredChunk chunk, Optional<String> headings) {

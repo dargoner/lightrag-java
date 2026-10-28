@@ -2,8 +2,12 @@ package io.github.lightrag.types;
 
 import java.util.Objects;
 
-public record ScoredRelation(String relationId, Relation relation, double score) {
+public record ScoredRelation(String relationId, Relation relation, double score, java.util.List<EdgeTemporalEvidence> evidence) {
+    public ScoredRelation(String relationId, Relation relation, double score) {
+        this(relationId, relation, score, java.util.List.of());
+    }
     public ScoredRelation {
+        evidence = evidence == null ? java.util.List.of() : java.util.List.copyOf(evidence);
         relationId = requireNonBlank(relationId, "relationId");
         relation = Objects.requireNonNull(relation, "relation");
         if (!relation.id().equals(relationId)) {

@@ -95,6 +95,26 @@ class DefaultTemporalGraphViewTest {
     }
 
     @Test
+    void pairScanServesProjectionOnlyEdgesWithoutFabricatingSources() {
+        projections.save(projection(
+            WS, "e-only", "rel", "A", "B", List.of(window("2020-01-01", "2030-01-01")),
+            false, TimeKind.STATE, 1, EdgeStatus.ACTIVE
+        ));
+
+        TemporalGraphView.PairEdgePage page = view.edgesBetween(
+            WS, "B", "A", TemporalQuerySpec.none(), 10, null
+        );
+
+        assertThat(page.edges())
+            .extracting(TemporalGraphView.EdgeTemporalView::edgeId)
+            .containsExactly("e-only");
+        assertThat(page.hasMore()).isFalse();
+        assertThat(page.complete()).isTrue();
+        assertThat(page.scannedEdges()).isEqualTo(1);
+        assertThat(page.edges().get(0).sources()).isEmpty();
+    }
+
+    @Test
     void reconstructsHistoricalPathsThatNoLongerExistCurrently() {
         append("a1", "reports_to", "A", "B", "2020-01-01", "2030-01-01");
         append("a2", "reports_to", "B", "C", "2020-01-01", "2030-01-01");

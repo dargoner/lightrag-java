@@ -12,6 +12,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class QueryRequestTest {
     @Test
+    void fromCopiesEveryRequestComponentBeforeOverridingOneFlag() {
+        var original = QueryRequest.builder().query("question").mode(QueryMode.GLOBAL).topK(7).chunkTopK(9)
+            .maxEntityTokens(100).maxRelationTokens(200).maxTotalTokens(900).maxHop(4).pathTopK(6)
+            .multiHopEnabled(false).responseType("custom").enableRerank(true).onlyNeedContext(true)
+            .onlyNeedPrompt(true).includeReferences(true).stream(true).modelFunc(request -> "answer")
+            .userPrompt("instructions").hlKeywords(List.of("high")).llKeywords(List.of("low"))
+            .conversationHistory(List.of(new io.github.lightrag.model.ChatModel.ChatRequest.ConversationMessage("user", "old")))
+            .metadataFilters(Map.of("source", List.of("doc"))).disableUserPromptPrefix(true)
+            .relatedChunkNumber(3).chunkPickMethod(KgChunkPickMethod.WEIGHT)
+            .temporal(io.github.lightrag.temporal.TemporalQuerySpec.builder()
+                .asOf(java.time.Instant.parse("2024-01-01T00:00:00Z")).build()).build();
+        assertThat(QueryRequest.Builder.from(original).build()).isEqualTo(original);
+        var changed = QueryRequest.Builder.from(original).enableRerank(false).build();
+        assertThat(changed.enableRerank()).isFalse();
+        assertThat(QueryRequest.Builder.from(changed).enableRerank(true).build()).isEqualTo(original);
+    }
+
+    @Test
     void builderDefaultsMetadataCollectionsEmpty() {
         var request = QueryRequest.builder()
             .query("query")

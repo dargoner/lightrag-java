@@ -72,24 +72,28 @@ final class TemporalQuerySupport {
             return chunks;
         }
         Map<String, Boolean> hasValidity = new HashMap<>();
+        Instant knownAsOf = spec.effectiveKnownAsOf(Instant.now());
         return chunks.stream()
             .filter(chunk -> {
                 var documentId = chunk.chunk().documentId();
-                if (allowed.contains(documentId)) {
+                if (allowed.documentIds().contains(documentId)) {
                     return true;
                 }
                 if (spec.timeUnknownPolicy() != TimeUnknownPolicy.INCLUDE) {
                     return false;
                 }
+                if (!allowed.complete()) {
+                    return true;
+                }
                 return !hasValidity.computeIfAbsent(
                     documentId,
-                    id -> store.find(workspace, id).isPresent()
+                    id -> store.findAsOf(workspace, id, knownAsOf).isPresent()
                 );
             })
             .toList();
     }
 
-    private static Set<String> allowedDocumentIds(
+    static ResolvedDocumentSelection allowedDocumentIds(
         DocumentValidityStore store,
         String workspaceId,
         TemporalQuerySpec spec
@@ -107,24 +111,24 @@ final class TemporalQuerySupport {
                 pageLimit(spec)
             );
             page.items().forEach(document -> selected.add(document.documentId()));
-            return selected;
+            return new ResolvedDocumentSelection(selected, page.complete() && !page.hasMore());
         }
         if (spec.isPointQuery()) {
-            collectInForceAt(store, workspaceId, spec, knownAsOf, selected);
-            return selected;
+            boolean complete = collectInForceAt(store, workspaceId, spec, knownAsOf, selected);
+            return new ResolvedDocumentSelection(selected, complete);
         }
         if (spec.hasRange()) {
-            collectOverlapping(store, workspaceId, spec, knownAsOf, selected);
-            return selected;
+            boolean complete = collectOverlapping(store, workspaceId, spec, knownAsOf, selected);
+            return new ResolvedDocumentSelection(selected, complete);
         }
         if (spec.documentStatusFilter() != DocumentStatusFilter.ANY) {
-            collectByStatus(store, workspaceId, spec, knownAsOf, selected);
-            return selected;
+            boolean complete = collectByStatus(store, workspaceId, spec, knownAsOf, selected);
+            return new ResolvedDocumentSelection(selected, complete);
         }
         return null;
     }
 
-    private static void collectInForceAt(
+    private static boolean collectInForceAt(
         DocumentValidityStore store,
         String workspaceId,
         TemporalQuerySpec spec,
@@ -132,6 +136,7 @@ final class TemporalQuerySupport {
         Set<String> selected
     ) {
         String cursor = null;
+        Set<String> visited = new LinkedHashSet<>();
         while (true) {
             var page = store.findInForceAt(
                 workspaceId,
@@ -144,16 +149,22 @@ final class TemporalQuerySupport {
             );
             page.items().forEach(document -> selected.add(document.documentId()));
             if (selected.size() > MAX_DOCUMENTS) {
-                throw scanIncomplete(workspaceId);
+                return false;
             }
-            if (!page.hasMore() || page.nextCursor() == null || Objects.equals(cursor, page.nextCursor())) {
-                return;
+            if (!page.complete()) {
+                return false;
+            }
+            if (!page.hasMore()) {
+                return true;
+            }
+            if (page.nextCursor() == null || !visited.add(page.nextCursor())) {
+                return false;
             }
             cursor = page.nextCursor();
         }
     }
 
-    private static void collectOverlapping(
+    private static boolean collectOverlapping(
         DocumentValidityStore store,
         String workspaceId,
         TemporalQuerySpec spec,
@@ -161,6 +172,7 @@ final class TemporalQuerySupport {
         Set<String> selected
     ) {
         String cursor = null;
+        Set<String> visited = new LinkedHashSet<>();
         while (true) {
             var page = store.findOverlapping(
                 workspaceId,
@@ -173,16 +185,22 @@ final class TemporalQuerySupport {
             );
             page.items().forEach(document -> selected.add(document.documentId()));
             if (selected.size() > MAX_DOCUMENTS) {
-                throw scanIncomplete(workspaceId);
+                return false;
             }
-            if (!page.hasMore() || page.nextCursor() == null || Objects.equals(cursor, page.nextCursor())) {
-                return;
+            if (!page.complete()) {
+                return false;
+            }
+            if (!page.hasMore()) {
+                return true;
+            }
+            if (page.nextCursor() == null || !visited.add(page.nextCursor())) {
+                return false;
             }
             cursor = page.nextCursor();
         }
     }
 
-    private static void collectByStatus(
+    private static boolean collectByStatus(
         DocumentValidityStore store,
         String workspaceId,
         TemporalQuerySpec spec,
@@ -190,6 +208,7 @@ final class TemporalQuerySupport {
         Set<String> selected
     ) {
         String cursor = null;
+        Set<String> visited = new LinkedHashSet<>();
         while (true) {
             var page = store.findByWorkspace(
                 workspaceId,
@@ -200,23 +219,113 @@ final class TemporalQuerySupport {
             );
             page.items().forEach(document -> selected.add(document.documentId()));
             if (selected.size() > MAX_DOCUMENTS) {
-                throw scanIncomplete(workspaceId);
+                return false;
             }
-            if (!page.hasMore() || page.nextCursor() == null || Objects.equals(cursor, page.nextCursor())) {
-                return;
+            if (!page.complete()) {
+                return false;
+            }
+            if (!page.hasMore()) {
+                return true;
+            }
+            if (page.nextCursor() == null || !visited.add(page.nextCursor())) {
+                return false;
             }
             cursor = page.nextCursor();
         }
     }
 
-    private static int pageLimit(TemporalQuerySpec spec) {
-        return spec.documentTopK() > 0 ? Math.min(spec.documentTopK(), MAX_DOCUMENTS) : DOCUMENT_PAGE_SIZE;
+    static io.github.lightrag.types.Relation toRelation(TemporalGraphView.EdgeTemporalView edge,
+        io.github.lightrag.storage.GraphStore.RelationRecord record
+    ) {
+        return toRelation(edge, record, null);
     }
 
-    private static TemporalValidationException scanIncomplete(String workspaceId) {
-        return new TemporalValidationException(
-            TemporalDiagnostics.TEMPORAL_SCAN_INCOMPLETE,
-            "document validity scan exceeded " + MAX_DOCUMENTS + " documents in workspace " + workspaceId
-        );
+    static io.github.lightrag.types.Relation toRelation(TemporalGraphView.EdgeTemporalView edge,
+        io.github.lightrag.storage.GraphStore.RelationRecord record,
+        String fallbackDescription
+    ) {
+        String sourceIds = io.github.lightrag.indexing.RelationCanonicalizer.joinValues(edge.sources().stream()
+            .map(TemporalGraphView.EdgeSourceRef::sourceChunkId).filter(id -> id != null && !id.isBlank())
+            .distinct().toList());
+        String description = record != null
+            ? record.description()
+            : (fallbackDescription == null ? "" : fallbackDescription);
+        return new io.github.lightrag.types.Relation(edge.edgeId(), edge.srcId(), edge.tgtId(), edge.relationType(),
+            description, edge.weight(), sourceIds, "",
+            Map.of("temporal.relationType", edge.relationType(), "temporal.status", edge.status().name(),
+                "temporal.assertionIds", edge.assertionIds()));
+    }
+
+    static List<io.github.lightrag.types.EdgeTemporalEvidence> mergeEvidence(
+        List<io.github.lightrag.types.EdgeTemporalEvidence> left,
+        List<io.github.lightrag.types.EdgeTemporalEvidence> right
+    ) {
+        var merged = new LinkedHashSet<>(left);
+        merged.addAll(right);
+        return List.copyOf(merged);
+    }
+
+    static List<ScoredChunk> selectFactChunks(StorageProvider provider, String workspaceId,
+        QueryRequest query, List<io.github.lightrag.types.ScoredRelation> relations, List<Double> vector
+    ) {
+        var scores = new java.util.LinkedHashMap<String, Double>();
+        var evidence = new java.util.LinkedHashMap<String, List<io.github.lightrag.types.EdgeTemporalEvidence>>();
+        for (var relation : relations) {
+            for (var edge : relation.evidence()) {
+                for (var source : edge.sources()) {
+                    if (source.sourceChunkId() != null && !source.sourceChunkId().isBlank()) {
+                        scores.merge(source.sourceChunkId(), relation.score(), Math::max);
+                        evidence.merge(source.sourceChunkId(), List.of(edge), TemporalQuerySupport::mergeEvidence);
+                    }
+                }
+            }
+        }
+        var loaded = provider.chunkStore().loadAll(List.copyOf(scores.keySet()));
+        var candidates = new java.util.ArrayList<ScoredChunk>();
+        for (var id : scores.keySet()) {
+            var chunk = loaded.get(id);
+            if (chunk != null) {
+                candidates.add(new ScoredChunk(id, new io.github.lightrag.types.Chunk(id, chunk.documentId(),
+                    chunk.text(), chunk.tokenCount(), chunk.order(), chunk.metadata()), scores.get(id), evidence.get(id)));
+            }
+        }
+        var accepted = QueryMetadataFilterSupport.filterChunks(query,
+            filterChunksByDocumentValidity(provider, workspaceId, query.temporal(), candidates));
+        var acceptedById = accepted.stream().collect(java.util.stream.Collectors.toMap(ScoredChunk::chunkId,
+            java.util.function.Function.identity()));
+        var groups = relations.stream().map(relation -> new KgChunkSelector.Group(relation.relationId(),
+            relation.evidence().stream().flatMap(edge -> edge.sources().stream())
+                .map(TemporalGraphView.EdgeSourceRef::sourceChunkId).filter(acceptedById::containsKey)
+                .distinct().toList(), relation.score())).toList();
+        var selection = KgChunkSelector.select(query.chunkPickMethod(), query.relatedChunkNumber(), groups,
+            () -> vector, new VectorStoreChunkVectorRanker(provider.vectorStore()));
+        return selection.chunkIds().stream().map(acceptedById::get).filter(Objects::nonNull).toList();
+    }
+
+    static List<ScoredChunk> expandAndFilter(StorageProvider provider, String workspaceId,
+        QueryRequest query, MetadataFilterPlan plan, List<ScoredChunk> chunks, ParentChunkExpander expander
+    ) {
+        var accepted = QueryMetadataFilterSupport.filterChunks(plan,
+            filterChunksByDocumentValidity(provider, workspaceId, query.temporal(), chunks));
+        var expanded = expander.expand(accepted.stream().limit(query.chunkTopK()).toList(), query.chunkTopK());
+        return QueryMetadataFilterSupport.filterChunks(plan,
+            filterChunksByDocumentValidity(provider, workspaceId, query.temporal(), expanded));
+    }
+
+    enum DocumentDecision { ALLOW, DENY, UNKNOWN }
+
+    record ResolvedDocumentSelection(Set<String> documentIds, boolean complete) {
+        ResolvedDocumentSelection {
+            documentIds = Set.copyOf(documentIds);
+        }
+
+        DocumentDecision allows(String documentId) {
+            return documentIds.contains(documentId) ? DocumentDecision.ALLOW
+                : complete ? DocumentDecision.DENY : DocumentDecision.UNKNOWN;
+        }
+    }
+
+    private static int pageLimit(TemporalQuerySpec spec) {
+        return spec.documentTopK() > 0 ? Math.min(spec.documentTopK(), MAX_DOCUMENTS) : DOCUMENT_PAGE_SIZE;
     }
 }

@@ -27,6 +27,19 @@ public final class ReasoningContextAssembler {
         if (selectedPaths.isEmpty()) {
             return "";
         }
+        if (TemporalQuerySupport.isActive(request)) {
+            var lines = new ArrayList<String>();
+            for (var path : selectedPaths) {
+                lines.add("Reasoning path: " + String.join(" -> ", path.entityIds()));
+                for (var edge : path.edges()) {
+                    lines.add("Edge: " + edge.edgeId() + " | relation: " + edge.relationType());
+                }
+                for (var id : path.supportingChunkIds()) {
+                    chunkStore.load(id).ifPresent(chunk -> lines.add("Evidence [" + id + "]: " + chunk.text()));
+                }
+            }
+            return String.join("\n", lines);
+        }
         var lines = new ArrayList<String>();
         lines.add("Question: " + request.query());
         lines.add("");
@@ -61,6 +74,22 @@ public final class ReasoningContextAssembler {
 
     public List<ScoredChunk> supportingChunks(List<ReasoningPath> paths, List<ScoredChunk> fallbackChunks) {
         var merged = new LinkedHashMap<String, ScoredChunk>();
+        boolean temporal = paths.stream().anyMatch(path -> !path.edges().isEmpty());
+        if (temporal) {
+            for (var path : paths) {
+                for (var id : path.supportingChunkIds()) {
+                    addChunkIfPresent(merged, id);
+                }
+            }
+            for (var fallback : fallbackChunks) {
+                merged.putIfAbsent(fallback.chunkId(), fallback);
+            }
+            var evidence = paths.stream().flatMap(path -> path.edges().stream()).distinct().toList();
+            return merged.values().stream().map(chunk -> new ScoredChunk(chunk.chunkId(), chunk.chunk(), chunk.score(),
+                TemporalQuerySupport.mergeEvidence(chunk.edges(), evidence.stream().filter(edge -> edge.sources().stream()
+                    .anyMatch(source -> chunk.chunkId().equals(source.sourceChunkId()))).toList()),
+                chunk.originChunkIds().isEmpty() ? List.of(chunk.chunkId()) : chunk.originChunkIds())).toList();
+        }
         for (var path : Objects.requireNonNull(paths, "paths")) {
             for (var relationEndpoint : path.relationEndpoints()) {
                 var relation = graphStore.loadRelation(relationEndpoint.srcId(), relationEndpoint.tgtId())

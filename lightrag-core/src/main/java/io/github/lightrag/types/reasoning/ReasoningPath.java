@@ -9,9 +9,16 @@ public record ReasoningPath(
     List<RelationEndpoint> relationEndpoints,
     List<String> supportingChunkIds,
     int hopCount,
-    double score
+    double score,
+    List<io.github.lightrag.types.EdgeTemporalEvidence> edges
 ) {
+    public ReasoningPath(List<String> entityIds, List<RelationEndpoint> relationEndpoints,
+                         List<String> supportingChunkIds, int hopCount, double score) {
+        this(entityIds, relationEndpoints, supportingChunkIds, hopCount, score, List.of());
+    }
+
     public ReasoningPath {
+        edges = edges == null ? List.of() : List.copyOf(edges);
         entityIds = List.copyOf(Objects.requireNonNull(entityIds, "entityIds"));
         relationEndpoints = List.copyOf(Objects.requireNonNull(relationEndpoints, "relationEndpoints"));
         supportingChunkIds = List.copyOf(new LinkedHashSet<>(Objects.requireNonNull(supportingChunkIds, "supportingChunkIds")));

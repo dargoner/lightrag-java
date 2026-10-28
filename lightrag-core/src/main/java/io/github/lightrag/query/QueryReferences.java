@@ -17,7 +17,8 @@ final class QueryReferences {
         if (!includeReferences) {
             return new Result(
                 chunks.stream()
-                    .map(chunk -> new QueryResult.Context(chunk.chunkId(), chunk.chunk().text()))
+                    .map(chunk -> new QueryResult.Context(chunk.chunkId(), chunk.chunk().text(), "", "",
+                        chunk.edges(), ContextAssembler.originOf(chunk)))
                     .toList(),
                 List.of()
             );
@@ -32,7 +33,9 @@ final class QueryReferences {
                 chunk.chunkId(),
                 chunk.chunk().text(),
                 sourceToReferenceId.getOrDefault(source, ""),
-                source
+                source,
+                chunk.edges(),
+                ContextAssembler.originOf(chunk)
             ));
         }
 

@@ -1894,7 +1894,8 @@ public final class LightRag implements AutoCloseable {
                 workspaceId
             ),
             new DefaultPathScorer(),
-            new ReasoningContextAssembler(storageProvider.graphStore(), storageProvider.chunkStore())
+            new ReasoningContextAssembler(storageProvider.graphStore(), storageProvider.chunkStore()),
+            storageProvider, workspaceId
         );
         var strategies = new EnumMap<QueryMode, io.github.lightrag.query.QueryStrategy>(QueryMode.class);
         strategies.put(QueryMode.NAIVE, naive);

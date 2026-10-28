@@ -17,7 +17,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 public final class DefaultPathRetriever implements PathRetriever {
@@ -66,6 +65,7 @@ public final class DefaultPathRetriever implements PathRetriever {
                 List.of(seed.entityId()),
                 List.of(),
                 new LinkedHashSet<>(),
+                List.of(),
                 paths
             );
         }
@@ -79,6 +79,7 @@ public final class DefaultPathRetriever implements PathRetriever {
         List<String> entityIds,
         List<RelationEndpoint> relationEndpoints,
         LinkedHashSet<String> chunkIds,
+        List<io.github.lightrag.types.EdgeTemporalEvidence> edges,
         Map<String, ReasoningPath> paths
     ) {
         if (remainingHop <= 0) {
@@ -102,12 +103,14 @@ public final class DefaultPathRetriever implements PathRetriever {
             nextRelationEndpoints.add(relationEndpoint);
             var nextChunkIds = new LinkedHashSet<>(chunkIds);
             nextChunkIds.addAll(expansion.sourceChunkIds());
+            var nextEdges = TemporalQuerySupport.mergeEvidence(edges, expansion.edges());
             var path = new ReasoningPath(
                 List.copyOf(nextEntityIds),
                 List.copyOf(nextRelationEndpoints),
                 List.copyOf(nextChunkIds),
                 nextRelationEndpoints.size(),
-                0.0d
+                0.0d,
+                nextEdges
             );
             paths.putIfAbsent(pathKey(path), path);
             accepted++;
@@ -118,6 +121,7 @@ public final class DefaultPathRetriever implements PathRetriever {
                 nextEntityIds,
                 nextRelationEndpoints,
                 nextChunkIds,
+                nextEdges,
                 paths
             );
         }
@@ -133,7 +137,8 @@ public final class DefaultPathRetriever implements PathRetriever {
                 relation.srcId(),
                 relation.tgtId(),
                 nextEntityId,
-                relation.sourceChunkIds()
+                relation.sourceChunkIds(),
+                List.of()
             ));
         }
         return expansions;
@@ -158,20 +163,16 @@ public final class DefaultPathRetriever implements PathRetriever {
             perHopExpansionLimit,
             null
         );
-        var edgeIds = page.edges().stream()
-            .map(TemporalGraphView.EdgeTemporalView::edgeId)
-            .toList();
-        var recordsById = graphStore.loadRelations(edgeIds).stream()
-            .collect(Collectors.toMap(GraphStore.RelationRecord::id, Function.identity(), (left, right) -> left));
         var expansions = new ArrayList<HopExpansion>(page.edges().size());
         for (var edge : page.edges()) {
             var nextEntityId = currentEntityId.equals(edge.srcId()) ? edge.tgtId() : edge.srcId();
-            var record = recordsById.get(edge.edgeId());
             expansions.add(new HopExpansion(
                 edge.srcId(),
                 edge.tgtId(),
                 nextEntityId,
-                record == null ? List.of() : record.sourceChunkIds()
+                edge.sources().stream().map(TemporalGraphView.EdgeSourceRef::sourceChunkId)
+                    .filter(id -> id != null && !id.isBlank()).distinct().toList(),
+                List.of(io.github.lightrag.types.EdgeTemporalEvidence.from(edge))
             ));
         }
         return expansions;
@@ -181,11 +182,13 @@ public final class DefaultPathRetriever implements PathRetriever {
         String srcId,
         String tgtId,
         String nextEntityId,
-        List<String> sourceChunkIds
+        List<String> sourceChunkIds,
+        List<io.github.lightrag.types.EdgeTemporalEvidence> edges
     ) {
     }
 
     private static String pathKey(ReasoningPath path) {
-        return String.join("->", path.entityIds());
+        return String.join("->", path.entityIds()) + "|" + path.edges().stream()
+            .map(io.github.lightrag.types.EdgeTemporalEvidence::edgeId).collect(Collectors.joining(","));
     }
 }

@@ -7,7 +7,7 @@ import io.github.lightrag.storage.ChunkStore;
 import io.github.lightrag.storage.GraphStore;
 import io.github.lightrag.storage.OneShotRetrievalStore;
 import io.github.lightrag.storage.StorageProvider;
-import io.github.lightrag.temporal.TemporalGraphView;
+import io.github.lightrag.temporal.TemporalPairResolutionLimits;
 import io.github.lightrag.temporal.TemporalQuerySpec;
 import io.github.lightrag.text.QueryLogSignatures;
 import io.github.lightrag.types.Chunk;
@@ -96,18 +96,11 @@ public final class GlobalQueryStrategy implements QueryStrategy {
         var matchedEntities = budgeting.limitEntities(retrieval.result().entities(), query.maxEntityTokens());
         var graphMs = elapsedMillis(graphStartedAt);
         var chunkStartedAt = System.nanoTime();
-        var matchedChunks = TemporalQuerySupport.filterChunksByDocumentValidity(
-            storageProvider,
-            workspaceId,
-            query.temporal(),
-            QueryMetadataFilterSupport.expandAndFilter(metadataPlan,
-                retrieval.result().chunks().isEmpty()
-                    ? selectKgChunks(matchedRelations, query, queryVector)
-                    : retainChunks(retrieval.result().chunks(), matchedRelations),
-                parentChunkExpander,
-                query.chunkTopK()
-            )
-        );
+        var chunkCandidates = retrieval.result().chunks().isEmpty()
+            ? selectKgChunks(matchedRelations, query, queryVector)
+            : retainChunks(retrieval.result().chunks(), matchedRelations);
+        var matchedChunks = TemporalQuerySupport.expandAndFilter(storageProvider, workspaceId, query,
+            metadataPlan, chunkCandidates, parentChunkExpander);
         var chunkMs = elapsedMillis(chunkStartedAt);
 
         var context = new QueryContext(
@@ -158,9 +151,6 @@ public final class GlobalQueryStrategy implements QueryStrategy {
             if (!temporalActive) {
                 return new GlobalRetrieval(oneShotRetrievalStore.retrieveGlobal(relationMatches), true);
             }
-            if (oneShotRetrievalStore.supportsTemporalRetrieval()) {
-                return new GlobalRetrieval(oneShotRetrievalStore.retrieveGlobal(relationMatches, temporal), true);
-            }
         }
         if (temporalActive) {
             return new GlobalRetrieval(retrieveTemporalGlobal(query, temporal, relationScores), false);
@@ -185,8 +175,12 @@ public final class GlobalQueryStrategy implements QueryStrategy {
     }
 
     /**
-     * Keeps only vector-recalled edges the temporal view still exposes, then loads their graph
-     * records. Edges that only exist in the assertion layer are emitted from the view itself.
+     * Resolves vector-recalled ordinary relation hits to the predicate-level temporal edges of the
+     * same entity pair, then loads their graph records. Ordinary relation ids are endpoint-only and
+     * aggregating, so they are never treated as temporal edge ids nor recomputed into them: the
+     * pair is resolved through the workspace- and spec-constrained view, which also applies the
+     * temporal filter and reports an incomplete scan instead of an empty page. Edges that only
+     * exist in the assertion layer are emitted from the view itself.
      */
     private OneShotRetrievalStore.GlobalRetrievalResult retrieveTemporalGlobal(
         QueryRequest query,
@@ -195,23 +189,33 @@ public final class GlobalQueryStrategy implements QueryStrategy {
     ) {
         var workspace = TemporalQuerySupport.requireWorkspace(workspaceId, "global query");
         var view = TemporalQuerySupport.graphView(storageProvider, workspace, "global query");
-        var selectedEdges = new LinkedHashMap<String, TemporalGraphView.EdgeTemporalView>();
-        for (var relationId : List.copyOf(relationScores.keySet())) {
-            view.edgeView(workspace, relationId, spec)
-                .ifPresent(edge -> selectedEdges.put(relationId, edge));
+        var hitRecords = storageProvider.graphStore().loadRelations(List.copyOf(relationScores.keySet())).stream()
+            .collect(java.util.stream.Collectors.toMap(GraphStore.RelationRecord::id, record -> record, (left, right) -> left));
+        var resolver = new TemporalRelationSeedResolver(
+            view, workspace, spec, TemporalPairResolutionLimits.defaults()
+        );
+        var resolvedSeeds = resolver.resolve(relationScores, hitRecords);
+        if (!resolver.diagnostics().isEmpty()) {
+            log.debug(
+                "temporal_relation_seed_event=diagnostics workspaceId={} diagnostics={}",
+                workspace,
+                resolver.diagnostics()
+            );
         }
-        var recordsById = storageProvider.graphStore().loadRelations(List.copyOf(selectedEdges.keySet())).stream()
+        var edgeIds = resolvedSeeds.keySet().stream().toList();
+        var recordsById = storageProvider.graphStore().loadRelations(edgeIds).stream()
             .collect(java.util.stream.Collectors.toMap(GraphStore.RelationRecord::id, record -> record, (left, right) -> left));
         var entityScores = new LinkedHashMap<String, Double>();
-        var matchedRelations = selectedEdges.values().stream()
-            .map(edge -> {
-                var score = relationScores.getOrDefault(edge.edgeId(), 0.0d);
-                entityScores.merge(edge.srcId(), score, Math::max);
-                entityScores.merge(edge.tgtId(), score, Math::max);
-                var relation = recordsById.containsKey(edge.edgeId())
-                    ? toRelation(recordsById.get(edge.edgeId()))
-                    : toTemporalRelation(edge);
-                return new ScoredRelation(edge.edgeId(), relation, score);
+        var matchedRelations = resolvedSeeds.values().stream()
+            .map(seed -> {
+                var edge = seed.edge();
+                entityScores.merge(edge.srcId(), seed.score(), Math::max);
+                entityScores.merge(edge.tgtId(), seed.score(), Math::max);
+                var relation = TemporalQuerySupport.toRelation(
+                    edge, recordsById.get(edge.edgeId()), seed.description()
+                );
+                return new ScoredRelation(edge.edgeId(), relation, seed.score(),
+                    List.of(io.github.lightrag.types.EdgeTemporalEvidence.from(edge)));
             })
             .sorted(scoreOrder(ScoredRelation::score, ScoredRelation::relationId))
             .toList();
@@ -220,24 +224,6 @@ public final class GlobalQueryStrategy implements QueryStrategy {
             .sorted(scoreOrder(ScoredEntity::score, ScoredEntity::entityId))
             .toList();
         return new OneShotRetrievalStore.GlobalRetrievalResult(matchedEntities, matchedRelations, List.of());
-    }
-
-    private static Relation toTemporalRelation(TemporalGraphView.EdgeTemporalView edge) {
-        return new Relation(
-            edge.edgeId(),
-            edge.srcId(),
-            edge.tgtId(),
-            edge.relationType(),
-            "",
-            edge.weight(),
-            "",
-            "",
-            Map.of(
-                "temporal.relationType", edge.relationType(),
-                "temporal.status", edge.status().name(),
-                "temporal.assertionIds", edge.assertionIds()
-            )
-        );
     }
 
     private record GlobalRetrieval(OneShotRetrievalStore.GlobalRetrievalResult result, boolean oneShotUsed) {
@@ -256,6 +242,9 @@ public final class GlobalQueryStrategy implements QueryStrategy {
         QueryRequest query,
         List<Double> queryVector
     ) {
+        if (TemporalQuerySupport.isActive(query)) {
+            return TemporalQuerySupport.selectFactChunks(storageProvider, workspaceId, query, matchedRelations, queryVector);
+        }
         var selection = KgChunkSelector.select(
             query.chunkPickMethod(),
             query.relatedChunkNumber(),

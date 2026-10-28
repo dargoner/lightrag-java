@@ -11,6 +11,8 @@ import java.util.Objects;
 public final class MultiHopQueryStrategy implements QueryStrategy {
     private static final double MIN_ACCEPTED_PATH_SCORE = 0.60d;
 
+    private final io.github.lightrag.storage.StorageProvider storageProvider;
+    private final String workspaceId;
     private final SeedContextRetriever seedContextRetriever;
     private final PathRetriever pathRetriever;
     private final PathScorer pathScorer;
@@ -22,6 +24,15 @@ public final class MultiHopQueryStrategy implements QueryStrategy {
         PathScorer pathScorer,
         ReasoningContextAssembler reasoningContextAssembler
     ) {
+        this(seedContextRetriever, pathRetriever, pathScorer, reasoningContextAssembler, null, null);
+    }
+
+    public MultiHopQueryStrategy(SeedContextRetriever seedContextRetriever, PathRetriever pathRetriever,
+        PathScorer pathScorer, ReasoningContextAssembler reasoningContextAssembler,
+        io.github.lightrag.storage.StorageProvider storageProvider, String workspaceId
+    ) {
+        this.storageProvider = storageProvider;
+        this.workspaceId = workspaceId;
         this.seedContextRetriever = Objects.requireNonNull(seedContextRetriever, "seedContextRetriever");
         this.pathRetriever = Objects.requireNonNull(pathRetriever, "pathRetriever");
         this.pathScorer = Objects.requireNonNull(pathScorer, "pathScorer");
@@ -40,7 +51,7 @@ public final class MultiHopQueryStrategy implements QueryStrategy {
             return withFilteredChunks(query, seedContext, seedContext.assembledContext());
         }
         var supportingChunks = reasoningContextAssembler.supportingChunks(rerankedPaths, seedContext.matchedChunks());
-        var filteredChunks = QueryMetadataFilterSupport.filterChunks(query, supportingChunks);
+        var filteredChunks = filterChunks(query, supportingChunks);
         return new QueryContext(
             seedContext.matchedEntities(),
             seedContext.matchedRelations(),
@@ -49,14 +60,27 @@ public final class MultiHopQueryStrategy implements QueryStrategy {
         );
     }
 
-    private static QueryContext withFilteredChunks(QueryRequest request, QueryContext context, String assembledContext) {
-        var filteredChunks = QueryMetadataFilterSupport.filterChunks(request, context.matchedChunks());
+    private QueryContext withFilteredChunks(QueryRequest request, QueryContext context, String assembledContext) {
+        var filteredChunks = filterChunks(request, context.matchedChunks());
         return new QueryContext(
             context.matchedEntities(),
             context.matchedRelations(),
             filteredChunks,
             sameChunkIds(context.matchedChunks(), filteredChunks) ? assembledContext : ""
         );
+    }
+
+    private List<ScoredChunk> filterChunks(QueryRequest request, List<ScoredChunk> chunks) {
+        if (TemporalQuerySupport.isActive(request)) {
+            if (storageProvider == null) {
+                throw new io.github.lightrag.temporal.TemporalValidationException(
+                    io.github.lightrag.temporal.TemporalDiagnostics.TEMPORAL_UNSUPPORTED,
+                    "temporal multi-hop requires document validity storage at its exit guard");
+            }
+            chunks = TemporalQuerySupport.filterChunksByDocumentValidity(storageProvider, workspaceId,
+                request.temporal(), chunks);
+        }
+        return QueryMetadataFilterSupport.filterChunks(request, chunks);
     }
 
     private static boolean sameChunkIds(List<ScoredChunk> left, List<ScoredChunk> right) {

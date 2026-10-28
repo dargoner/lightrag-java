@@ -46,7 +46,8 @@ final class ParentChunkExpander {
 
     private static ScoredChunk mergeScores(ScoredChunk left, ScoredChunk right) {
         var preferredChunk = left.score() >= right.score() ? left.chunk() : right.chunk();
-        return new ScoredChunk(left.chunkId(), preferredChunk, left.score() + right.score());
+        return new ScoredChunk(left.chunkId(), preferredChunk, left.score() + right.score(),
+            TemporalQuerySupport.mergeEvidence(left.edges(), right.edges()), mergeOrigins(left, right));
     }
 
     private ScoredChunk resolve(ScoredChunk scoredChunk) {
@@ -54,10 +55,27 @@ final class ParentChunkExpander {
         var resolved = scoredChunk;
         if (parentChunkId != null && !parentChunkId.isBlank()) {
             resolved = chunkStore.load(parentChunkId)
-                .map(parent -> new ScoredChunk(parent.id(), toChunk(parent), scoredChunk.score()))
+                .map(parent -> new ScoredChunk(parent.id(), toChunk(parent), scoredChunk.score(),
+                    scoredChunk.edges(), childOrigin(scoredChunk)))
                 .orElse(scoredChunk);
         }
         return expandCaptionNeighborhood(resolved);
+    }
+
+    /** A parent stands in for the selected child; the child remains the provable origin. */
+    private static List<String> childOrigin(ScoredChunk scoredChunk) {
+        var origins = new java.util.LinkedHashSet<>(scoredChunk.originChunkIds());
+        origins.add(scoredChunk.chunkId());
+        return List.copyOf(origins);
+    }
+
+    private static List<String> mergeOrigins(ScoredChunk left, ScoredChunk right) {
+        var origins = new java.util.LinkedHashSet<>(left.originChunkIds());
+        origins.addAll(right.originChunkIds());
+        if (origins.isEmpty()) {
+            origins.add(left.chunkId());
+        }
+        return List.copyOf(origins);
     }
 
     private ScoredChunk expandCaptionNeighborhood(ScoredChunk scoredChunk) {
@@ -88,7 +106,8 @@ final class ParentChunkExpander {
             scoredChunk.chunk().order(),
             scoredChunk.chunk().metadata()
         );
-        return new ScoredChunk(scoredChunk.chunkId(), mergedChunk, scoredChunk.score());
+        return new ScoredChunk(scoredChunk.chunkId(), mergedChunk, scoredChunk.score(), scoredChunk.edges(),
+            scoredChunk.originChunkIds());
     }
 
     private void appendCaptionLeadingContext(Chunk captionChunk, List<Chunk> assembled) {

@@ -14,7 +14,20 @@ final class ChunkMerges {
     }
 
     static List<ScoredChunk> roundRobinChunks(List<List<ScoredChunk>> sources) {
-        return roundRobin(sources, ScoredChunk::chunkId);
+        var ordered = roundRobin(sources, ScoredChunk::chunkId);
+        var evidence = new java.util.LinkedHashMap<String, List<io.github.lightrag.types.EdgeTemporalEvidence>>();
+        var origins = new java.util.LinkedHashMap<String, java.util.LinkedHashSet<String>>();
+        for (var source : sources) {
+            for (var chunk : source) {
+                evidence.merge(chunk.chunkId(), chunk.edges(), TemporalQuerySupport::mergeEvidence);
+                var current = origins.computeIfAbsent(chunk.chunkId(), ignored -> new java.util.LinkedHashSet<>());
+                current.addAll(chunk.originChunkIds());
+                current.add(chunk.chunkId());
+            }
+        }
+        return ordered.stream().map(chunk -> new ScoredChunk(chunk.chunkId(), chunk.chunk(), chunk.score(),
+            evidence.getOrDefault(chunk.chunkId(), List.of()),
+            origins.getOrDefault(chunk.chunkId(), new java.util.LinkedHashSet<>()).stream().toList())).toList();
     }
 
     static List<ScoredEntity> roundRobinEntities(List<ScoredEntity> first, List<ScoredEntity> second) {

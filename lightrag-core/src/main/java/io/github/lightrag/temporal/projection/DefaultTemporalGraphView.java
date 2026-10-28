@@ -1,6 +1,7 @@
 package io.github.lightrag.temporal.projection;
 
 import io.github.lightrag.temporal.AssertionCursor;
+import io.github.lightrag.temporal.AssertionEvidence;
 import io.github.lightrag.temporal.AssertionPage;
 import io.github.lightrag.temporal.AssertionQuery;
 import io.github.lightrag.temporal.Direction;
@@ -19,10 +20,13 @@ import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationEdgeProjection;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.SourceTextProof;
 import io.github.lightrag.temporal.TemporalDiagnostics;
 import io.github.lightrag.temporal.TemporalGraphView;
 import io.github.lightrag.temporal.TemporalIntervals;
+import io.github.lightrag.temporal.TemporalPairResolutionLimits;
 import io.github.lightrag.temporal.TemporalQuerySpec;
+import io.github.lightrag.temporal.TemporalResolutionBudget;
 import io.github.lightrag.temporal.TemporalValidationException;
 import io.github.lightrag.temporal.TimeInterval;
 import io.github.lightrag.temporal.TimeKind;
@@ -62,6 +66,7 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
     private final Supplier<Instant> clock;
     private final ProjectionRecoveryBarrier recoveryBarrier;
     private final RelationProjectionOutbox projectionOutbox;
+    private final TemporalPairResolutionLimits pairLimits;
 
     public DefaultTemporalGraphView(RelationProjectionStore projectionStore, RelationAssertionStore assertionStore) {
         this(projectionStore, assertionStore, null, Instant::now, null);
@@ -107,12 +112,33 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
         ProjectionRecoveryBarrier recoveryBarrier,
         RelationProjectionOutbox projectionOutbox
     ) {
+        this(
+            projectionStore,
+            assertionStore,
+            documentValidityStore,
+            clock,
+            recoveryBarrier,
+            projectionOutbox,
+            TemporalPairResolutionLimits.defaults()
+        );
+    }
+
+    public DefaultTemporalGraphView(
+        RelationProjectionStore projectionStore,
+        RelationAssertionStore assertionStore,
+        DocumentValidityStore documentValidityStore,
+        Supplier<Instant> clock,
+        ProjectionRecoveryBarrier recoveryBarrier,
+        RelationProjectionOutbox projectionOutbox,
+        TemporalPairResolutionLimits pairLimits
+    ) {
         this.projectionStore = Objects.requireNonNull(projectionStore, "projectionStore");
         this.assertionStore = Objects.requireNonNull(assertionStore, "assertionStore");
         this.documentValidityStore = documentValidityStore;
         this.clock = Objects.requireNonNull(clock, "clock");
         this.recoveryBarrier = recoveryBarrier;
         this.projectionOutbox = projectionOutbox;
+        this.pairLimits = Objects.requireNonNull(pairLimits, "pairLimits");
     }
 
     @Override
@@ -184,6 +210,184 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
             }
         }
         return page(candidates, effectiveSpec, limit, cursor, queryTime);
+    }
+
+    @Override
+    public TemporalGraphView.PairEdgePage edgesBetween(
+        String workspaceId,
+        String firstNodeId,
+        String secondNodeId,
+        TemporalQuerySpec spec,
+        int limit,
+        String cursor
+    ) {
+        return edgesBetween(
+            workspaceId,
+            firstNodeId,
+            secondNodeId,
+            spec,
+            limit,
+            cursor,
+            new TemporalResolutionBudget(pairLimits)
+        );
+    }
+
+    @Override
+    public TemporalGraphView.PairEdgePage edgesBetween(
+        String workspaceId,
+        String firstNodeId,
+        String secondNodeId,
+        TemporalQuerySpec spec,
+        int limit,
+        String cursor,
+        TemporalResolutionBudget budget
+    ) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(firstNodeId, "firstNodeId");
+        Objects.requireNonNull(secondNodeId, "secondNodeId");
+        Objects.requireNonNull(budget, "budget");
+        if (limit <= 0) {
+            return new TemporalGraphView.PairEdgePage(List.of(), null, false, true, 0);
+        }
+        TemporalQuerySpec effectiveSpec = spec == null ? TemporalQuerySpec.none() : spec;
+        Instant queryTime = clock.get();
+        Instant knownAsOf = effectiveSpec.knownAsOf() == null ? queryTime : effectiveSpec.knownAsOf();
+        boolean pinnedTransactionTime = effectiveSpec.knownAsOf() != null;
+        boolean[] scanCompleteness = new boolean[]{true};
+        List<EdgeCandidate> candidates = pairCandidates(
+            workspaceId,
+            firstNodeId,
+            secondNodeId,
+            effectiveSpec,
+            queryTime,
+            knownAsOf,
+            pinnedTransactionTime,
+            scanCompleteness,
+            budget
+        );
+        NeighborPage page = page(candidates, effectiveSpec, limit, cursor, queryTime);
+        return new TemporalGraphView.PairEdgePage(
+            page.edges(),
+            page.nextCursor(),
+            page.hasMore(),
+            scanCompleteness[0],
+            candidates.size()
+        );
+    }
+
+    /**
+     * Reads the assertion layer for one exact endpoint pair. Every raw assertion row counts against
+     * the budget, including rows that belong to other pairs on a hub node; a budget or cursor
+     * failure is an incomplete scan, never an empty pair. Aggregation waits until the whole pair
+     * scan finished so one assertion page can never produce a "complete" edge.
+     */
+    private List<EdgeCandidate> pairCandidates(
+        String workspaceId,
+        String firstNodeId,
+        String secondNodeId,
+        TemporalQuerySpec spec,
+        Instant queryTime,
+        Instant knownAsOf,
+        boolean pinnedTransactionTime,
+        boolean[] scanCompleteness,
+        TemporalResolutionBudget budget
+    ) {
+        Map<String, List<RelationAssertion>> byEdge = new LinkedHashMap<>();
+        AssertionCursor cursor = AssertionCursor.start();
+        Set<String> visitedCursors = new HashSet<>();
+        int pages = 0;
+        int rawAssertions = 0;
+        AssertionQuery query = new AssertionQuery(
+            knownAsOf, spec.includeSuperseded(), null, Set.of(), null, null, true
+        );
+        while (true) {
+            budget.checkBeforeStoreCall();
+            AssertionPage page = assertionStore.findAdjacent(
+                workspaceId,
+                firstNodeId,
+                Direction.BOTH,
+                null,
+                query,
+                cursor,
+                pairLimits.storePageSize()
+            );
+            pages++;
+            rawAssertions += page.items().size();
+            if (pages > pairLimits.maxStorePagesPerPair()) {
+                throw new TemporalValidationException(
+                    TemporalDiagnostics.TEMPORAL_SCAN_INCOMPLETE,
+                    "pair scan exceeded " + pairLimits.maxStorePagesPerPair() + " store pages"
+                );
+            }
+            if (rawAssertions > pairLimits.maxRawAssertionsPerPair()) {
+                throw new TemporalValidationException(
+                    TemporalDiagnostics.TEMPORAL_SCAN_INCOMPLETE,
+                    "pair scan read more than " + pairLimits.maxRawAssertionsPerPair()
+                        + " raw assertions"
+                );
+            }
+            budget.afterPage(page.items().size());
+            for (RelationAssertion assertion : page.items()) {
+                if (!samePair(assertion, firstNodeId, secondNodeId)) {
+                    continue;
+                }
+                String edgeId = edgeIdOf(workspaceId, assertion);
+                if (edgeId != null) {
+                    byEdge.computeIfAbsent(edgeId, ignored -> new ArrayList<>()).add(assertion);
+                }
+            }
+            if (!page.hasMore()) {
+                break;
+            }
+            String next = page.nextCursor();
+            if (next == null || next.equals(cursor.value()) || !visitedCursors.add(next)) {
+                throw new TemporalValidationException(
+                    TemporalDiagnostics.TEMPORAL_SCAN_INCOMPLETE,
+                    "pair scan cursor did not advance"
+                );
+            }
+            cursor = new AssertionCursor(next);
+        }
+        List<EdgeCandidate> candidates = new ArrayList<>();
+        for (Map.Entry<String, List<RelationAssertion>> entry : byEdge.entrySet()) {
+            EdgeCandidate candidate = aggregateCandidate(
+                workspaceId, entry.getValue(), spec, queryTime, knownAsOf, scanCompleteness
+            );
+            if (candidate != null && samePair(candidate.view(), firstNodeId, secondNodeId)) {
+                candidates.add(candidate);
+            }
+        }
+        if (!pinnedTransactionTime) {
+            for (EdgeCandidate projection : currentCandidates(
+                workspaceId, firstNodeId, Direction.BOTH, null
+            )) {
+                String edgeId = projection.view().edgeId();
+                if (byEdge.containsKey(edgeId)
+                    || !samePair(projection.view(), firstNodeId, secondNodeId)
+                    || hasAssertionHistory(workspaceId, edgeId)) {
+                    continue;
+                }
+                // Projection-only rows keep aggregate checks but never fabricate assertion sources.
+                candidates.add(projection);
+            }
+        }
+        candidates.sort(Comparator.comparing(candidate -> candidate.view().edgeId()));
+        return candidates;
+    }
+
+    private static boolean samePair(RelationAssertion assertion, String firstNodeId, String secondNodeId) {
+        return unorderedPair(
+            assertion.subject().entityId(), assertion.object().entityId(), firstNodeId, secondNodeId
+        );
+    }
+
+    private static boolean samePair(EdgeTemporalView edge, String firstNodeId, String secondNodeId) {
+        return unorderedPair(edge.srcId(), edge.tgtId(), firstNodeId, secondNodeId);
+    }
+
+    private static boolean unorderedPair(String left, String right, String first, String second) {
+        return (left.equals(first) && right.equals(second))
+            || (left.equals(second) && right.equals(first));
     }
 
     @Override
@@ -785,8 +989,6 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
         }
         for (RelationAssertion assertion : orderedAudit) {
             assertionIds.add(assertion.assertionId());
-            timeKinds.add(assertion.timeKind());
-            timeUnknown |= assertion.timeUnknown();
             updatedAt = TemporalIntervals.later(updatedAt, assertion.recordedAt());
         }
         assertionIds.sort(String::compareTo);
@@ -802,13 +1004,40 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
             timeUnknown,
             auditOnly ? EdgeStatus.INACTIVE : EdgeStatus.ACTIVE,
             1.0d,
-            updatedAt
+            updatedAt,
+            ordered.stream().map(assertion -> new TemporalGraphView.EdgeSourceRef(
+                edgeIdOf(workspaceId, first), assertion.assertionId(),
+                assertion.sourceDocumentId(), assertion.sourceChunkId(),
+                assertion.sourceRevisionId(),
+                sourceTextSha256(assertion),
+                evidenceOf(assertion))).toList(),
+            !timeUnknown && merged.isEmpty() && timeKinds.contains(TimeKind.TIMELESS),
+            ordered.stream().anyMatch(assertion -> assertion.validitySource() == null
+                || !assertion.validitySource().isSupportedInFirstRelease() || assertion.provisionUnresolved())
         );
-        boolean timeless = merged.isEmpty() && timeKinds.contains(TimeKind.TIMELESS);
+        boolean timeless = view.timeless();
         boolean documentScoped = ordered.stream()
             .allMatch(assertion -> assertion.validitySource() != null
                 && assertion.validitySource().isDocumentScoped());
         return new EdgeCandidate(view, timeKinds, timeless, List.copyOf(ordered), documentScoped);
+    }
+
+    private static String sourceTextSha256(RelationAssertion assertion) {
+        Map<String, Object> attributes = assertion.attributes();
+        Object stored = attributes == null ? null : attributes.get(SourceTextProof.RESERVED_ATTRIBUTE);
+        return stored instanceof String text && !text.isBlank() ? text : null;
+    }
+
+    /** Only evidence recorded for this assertion's own document/chunk proves this source. */
+    private static List<AssertionEvidence> evidenceOf(RelationAssertion assertion) {
+        List<AssertionEvidence> evidence = assertion.evidence();
+        if (evidence == null || evidence.isEmpty()) {
+            return List.of();
+        }
+        return evidence.stream()
+            .filter(item -> Objects.equals(item.documentId(), assertion.sourceDocumentId())
+                && Objects.equals(item.chunkId(), assertion.sourceChunkId()))
+            .toList();
     }
 
     /**
@@ -938,7 +1167,7 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
             .orElse(null);
         DocumentValiditySnapshot snapshot = assertion.documentValiditySnapshot();
         if (document == null && snapshot == null) {
-            return filter != DocumentStatusFilter.IN_FORCE;
+            return spec.timeUnknownPolicy() == TimeUnknownPolicy.INCLUDE;
         }
         List<TimeInterval> windows = document == null ? snapshot.inForceWindows() : document.inForceWindows();
         if (assertion.sourceProvisionId() != null) {
@@ -1128,7 +1357,10 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
             view.timeUnknown(),
             status,
             view.weight(),
-            view.updatedAt()
+            view.updatedAt(),
+            view.sources(),
+            view.timeless(),
+            view.unverifiedValidity()
         );
     }
 

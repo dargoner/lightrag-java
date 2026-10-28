@@ -94,21 +94,21 @@ class TemporalShortcutWiringTest {
     }
 
     @Test
-    void temporalQueryUsesOneShotWhenTheStoreSupportsTheSpec() {
+    void temporalFilteringSupportAloneDoesNotBypassAssertionProvenance() {
         var storage = InMemoryStorageProvider.create();
         seedCorpus(storage);
         var view = new FakeTemporalView();
+        view.add("alice", edge("edge-1", "alice", "bob"));
         var oneShot = new TemporalAwareOneShotStore();
         var provider = new TemporalTestProvider(storage, view, documentValidityStore(), oneShot);
         var strategy = new LocalQueryStrategy(embedding(), provider, new ContextAssembler(), TOKEN_COUNTER, "ws-1");
 
         var context = strategy.retrieve(localRequest());
 
-        assertThat(oneShot.lastSpec).isNotNull();
-        assertThat(oneShot.lastSpec.asOf()).isEqualTo(AS_OF_2024);
+        assertThat(oneShot.lastSpec).isNull();
         assertThat(context.matchedRelations())
             .extracting(match -> match.relationId())
-            .containsExactly("one-shot-edge");
+            .containsExactly("edge-1");
     }
 
     @Test
@@ -305,7 +305,8 @@ class TemporalShortcutWiringTest {
             false,
             EdgeStatus.ACTIVE,
             0.8d,
-            Instant.parse("2020-01-01T00:00:00Z")
+            Instant.parse("2020-01-01T00:00:00Z"),
+            List.of(new TemporalGraphView.EdgeSourceRef(edgeId, "assertion-" + edgeId, "doc-1", "chunk-1"))
         );
     }
 
