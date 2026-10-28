@@ -224,7 +224,11 @@ public final class GraphAssembler {
         return sourceEntityId + "\u0000" + targetEntityId;
     }
 
-    public record ChunkExtraction(String chunkId, ExtractionResult extraction, List<String> llmCacheIds, String filePath) {
+    public record ChunkExtraction(String chunkId, ExtractionResult extraction, List<String> llmCacheIds,
+                                  String filePath, String sourceText) {
+        public ChunkExtraction(String chunkId, ExtractionResult extraction, List<String> llmCacheIds, String filePath) {
+            this(chunkId, extraction, llmCacheIds, filePath, "");
+        }
         public ChunkExtraction(String chunkId, ExtractionResult extraction, List<String> llmCacheIds) {
             this(chunkId, extraction, llmCacheIds, "");
         }
@@ -241,6 +245,7 @@ public final class GraphAssembler {
             extraction = Objects.requireNonNull(extraction, "extraction");
             llmCacheIds = List.copyOf(Objects.requireNonNull(llmCacheIds, "llmCacheIds"));
             filePath = filePath == null ? "" : filePath.strip();
+            sourceText = sourceText == null ? "" : sourceText;
         }
     }
 

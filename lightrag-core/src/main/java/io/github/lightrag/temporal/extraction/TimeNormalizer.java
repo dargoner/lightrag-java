@@ -360,6 +360,14 @@ public final class TimeNormalizer {
     }
 
     private static List<DateMatch> findMatches(String text, ZoneId zone) {
+        if (text.strip().matches("\\d{4}-\\d{2}-\\d{2}T.*")) {
+            try {
+                Instant instant = java.time.OffsetDateTime.parse(text.strip()).toInstant();
+                return List.of(new DateMatch(instant, instant, TimePrecision.SECOND));
+            } catch (DateTimeException invalid) {
+                return List.of();
+            }
+        }
         List<DateMatch> matches = new ArrayList<>();
         Matcher iso = ISO_DATE.matcher(text);
         while (iso.find()) {

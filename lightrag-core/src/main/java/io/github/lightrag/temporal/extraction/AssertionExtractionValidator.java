@@ -9,6 +9,7 @@ import io.github.lightrag.temporal.DocumentValiditySnapshot;
 import io.github.lightrag.temporal.FactIdentity;
 import io.github.lightrag.temporal.ProjectionState;
 import io.github.lightrag.temporal.RelationAssertion;
+import io.github.lightrag.temporal.SourceTextProof;
 import io.github.lightrag.temporal.TemporalDiagnostics;
 import io.github.lightrag.temporal.TemporalProfile;
 import io.github.lightrag.temporal.ValidityRequirement;
@@ -43,6 +44,18 @@ public final class AssertionExtractionValidator {
         Optional<DocumentValiditySnapshot> documentValidity,
         Instant recordedAt,
         ExtractionMode mode
+    ) {
+        return validate(extracted, contract, documentValidity, recordedAt, mode, null);
+    }
+
+    /** Uses a previously evidence-validated normalization without parsing untrusted raw dates again. */
+    public ExtractionDecision validate(
+        ExtractedAssertion extracted,
+        AssertionExtractionContract contract,
+        Optional<DocumentValiditySnapshot> documentValidity,
+        Instant recordedAt,
+        ExtractionMode mode,
+        NormalizedTime validatedTime
     ) {
         Objects.requireNonNull(extracted, "extracted");
         Objects.requireNonNull(contract, "contract");
@@ -94,7 +107,7 @@ public final class AssertionExtractionValidator {
             return ExtractionDecision.reject(required.code(), diagnostics);
         }
 
-        NormalizedTime normalized = timeNormalizer.normalize(
+        NormalizedTime normalized = validatedTime != null ? validatedTime : timeNormalizer.normalize(
             extracted, contract, snapshot, recordedAt
         );
         diagnostics.addAll(normalized.diagnostics());
@@ -140,7 +153,9 @@ public final class AssertionExtractionValidator {
         String idempotencyKey = FactIdentity.idempotencyKey(
             contract.workspaceId(), relationType, participants,
             extracted.sourceDocumentId(), extracted.sourceChunkId(), extracted.sourceRevisionId(),
-            normalized.validFrom(), normalized.validTo(), extracted.description(), extracted.attributes()
+            normalized.validFrom(), normalized.validTo(), extracted.description(),
+            // The source-text proof is SDK evidence metadata, never part of the business identity.
+            SourceTextProof.withoutReserved(extracted.attributes())
         );
         DocumentValiditySnapshot snapshot = normalized.snapshot();
         List<AssertionEvidence> evidence = extracted.evidence();

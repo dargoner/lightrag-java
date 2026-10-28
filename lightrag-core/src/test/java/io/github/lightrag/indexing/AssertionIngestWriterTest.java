@@ -124,6 +124,39 @@ class AssertionIngestWriterTest {
         assertThat(projection.timeUnknown()).isTrue();
     }
 
+    @Test
+    void assertionDateIsWrittenFromOriginalEvidenceInsteadOfDocumentWindow() {
+        var storage = InMemoryStorageProvider.create();
+        storage.documentValidityStore().upsert(documentValidity());
+        var writer = AssertionIngestWriter.create(WORKSPACE, storage,
+            ontology("owns", TemporalProfile.stateWindow(TimePrecision.DAY)), null);
+        String text = "A owns B since 2024-01-02.";
+        var relation = new ExtractedRelation("A", "B", "owns", "ownership", 1.0d, Map.of(),
+            "2024-01-02", null, "2024-01-02", null, text, null);
+        writer.write(DOCUMENT, graph(), List.of(new GraphAssembler.ChunkExtraction("c1",
+            new ExtractionResult(List.of(), List.of(relation), List.of()), List.of(), "source", text)));
+        var assertion = storage.relationAssertionStore().exportAll(WORKSPACE).get(0);
+        assertThat(assertion.validFrom()).isEqualTo(Instant.parse("2024-01-02T00:00:00Z"));
+        assertThat(assertion.validitySource()).isEqualTo(ValiditySource.ASSERTION_ONLY);
+        assertThat(assertion.evidence().get(0).quote()).isEqualTo(text);
+        assertThat(assertion.evidence().get(0).endOffset()).isEqualTo(text.length());
+    }
+
+    @Test
+    void assertionScopedRequiredRejectsMissingDatesAndTimelessRemainsExplicit() {
+        var required = new TemporalProfile(TemporalProfileKind.STATE_WINDOW, ValidityRequirement.REQUIRED,
+            TimePrecision.DAY, true, true, ValiditySource.ASSERTION_ONLY, Set.of());
+        var storage = InMemoryStorageProvider.create();
+        var writer = AssertionIngestWriter.create(WORKSPACE, storage, ontology("发布", required), null);
+        writer.write(DOCUMENT, graph(), List.of(chunk()));
+        assertThat(storage.relationAssertionStore().exportAll(WORKSPACE)).isEmpty();
+        var timeless = AssertionIngestWriter.create(WORKSPACE, storage, ontology("发布", TemporalProfile.timeless()), null);
+        timeless.write(DOCUMENT, graph(), List.of(chunk()));
+        var assertion = storage.relationAssertionStore().exportAll(WORKSPACE).get(0);
+        assertThat(assertion.timeUnknown()).isFalse();
+        assertThat(assertion.timeKind()).isEqualTo(io.github.lightrag.temporal.TimeKind.TIMELESS);
+    }
+
     private static Ontology ontology(String relationLabel, TemporalProfile profile) {
         OntologyRelationContract contract = profile == null
             ? null

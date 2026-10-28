@@ -61,7 +61,8 @@ class KnowledgeExtractorAttributeTest {
         assertThat(result.entities()).containsExactly(
             new ExtractedEntity("Alice", "Person", "Researcher", List.of(), Map.of()));
         assertThat(result.relations()).containsExactly(
-            new ExtractedRelation("Alice", "Acme", "Works At", "employment", 1.0d, Map.of()));
+            new ExtractedRelation("Alice", "Acme", "Works At", "employment", 1.0d, Map.of())
+                .withSourceTextSha256(io.github.lightrag.temporal.SourceTextProof.sha256("Alice works at Acme")));
         assertThat(validator.attributeForwardCount).isEqualTo(1);
         assertThat(validator.forwarded).extracting(UnmatchedLabel::reason).containsExactlyInAnyOrder(
             UnmatchedLabel.Reason.INVALID_ATTRIBUTE_VALUE,
@@ -114,7 +115,8 @@ class KnowledgeExtractorAttributeTest {
                     "nick name", "7")));
         assertThat(result.relations()).containsExactly(
             new ExtractedRelation(
-                "Alice", "Acme", "Works At", "employment", 1.0d, Map.of("since", "2021-01-02")));
+                "Alice", "Acme", "Works At", "employment", 1.0d, Map.of("since", "2021-01-02"))
+                .withSourceTextSha256(io.github.lightrag.temporal.SourceTextProof.sha256("Alice works at Acme")));
     }
 
     @Test

@@ -45,7 +45,8 @@ public final class DefaultExtractionMergePolicy implements ExtractionMergePolicy
                 resolvedPrimary.extraction().warnings()
             ),
             resolvedPrimary.llmCacheIds(),
-            io.github.lightrag.indexing.MetadataKeys.filePathOf(resolvedPrimary.chunk())
+            io.github.lightrag.indexing.MetadataKeys.filePathOf(resolvedPrimary.chunk()),
+            resolvedPrimary.chunk().text()
         );
     }
 
@@ -74,7 +75,7 @@ public final class DefaultExtractionMergePolicy implements ExtractionMergePolicy
             longerText(left.description(), right.description()),
             Math.max(left.weight(), right.weight()),
             AttributeValues.merge(left.attributes(), right.attributes())
-        );
+        ).withMergedTemporalEvidence(left, right);
     }
 
     private static String preferredText(String left, String right) {

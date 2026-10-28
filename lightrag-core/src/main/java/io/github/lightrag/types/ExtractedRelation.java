@@ -12,8 +12,75 @@ public record ExtractedRelation(
     String keywords,
     String description,
     Double weight,
-    Map<String, Object> attributes
+    Map<String, Object> attributes,
+    String validFromText,
+    String validToText,
+    String validFromQuote,
+    String validToQuote,
+    String evidenceQuote,
+    Span sourceSpan,
+    String sourceTextSha256
 ) {
+    public ExtractedRelation(
+        String sourceEntityName,
+        String targetEntityName,
+        String keywords,
+        String description,
+        Double weight,
+        Map<String, Object> attributes,
+        String validFromText,
+        String validToText,
+        String validFromQuote,
+        String validToQuote,
+        String evidenceQuote,
+        Span sourceSpan
+    ) {
+        this(sourceEntityName, targetEntityName, keywords, description, weight, attributes,
+            validFromText, validToText, validFromQuote, validToQuote, evidenceQuote, sourceSpan, null);
+    }
+
+    public ExtractedRelation(String sourceEntityName, String targetEntityName, String keywords,
+                             String description, Double weight, Map<String, Object> attributes) {
+        this(sourceEntityName, targetEntityName, keywords, description, weight, attributes,
+            null, null, null, null, null, null, null);
+    }
+
+    public ExtractedRelation withSourceTextSha256(String sha256) {
+        return new ExtractedRelation(sourceEntityName, targetEntityName, keywords, description, weight,
+            attributes, validFromText, validToText, validFromQuote, validToQuote, evidenceQuote,
+            sourceSpan, sha256);
+    }
+
+    /** Retains temporal evidence only when both merged rows agree; never combines unrelated dates. */
+    public ExtractedRelation withMergedTemporalEvidence(ExtractedRelation left, ExtractedRelation right) {
+        if (!left.hasTemporalEvidence()) {
+            left = right;
+        } else if (!right.hasTemporalEvidence()) {
+            right = left;
+        }
+        if (!Objects.equals(left.validFromText, right.validFromText)
+            || !Objects.equals(left.validToText, right.validToText)
+            || !Objects.equals(left.validFromQuote, right.validFromQuote)
+            || !Objects.equals(left.validToQuote, right.validToQuote)
+            || !Objects.equals(left.evidenceQuote, right.evidenceQuote)
+            || !Objects.equals(left.sourceSpan, right.sourceSpan)) {
+            return new ExtractedRelation(sourceEntityName, targetEntityName, keywords, description, weight,
+                attributes, null, null, null, null, null, null, mergedSourceTextSha256(left, right));
+        }
+        return new ExtractedRelation(sourceEntityName, targetEntityName, keywords, description, weight,
+            attributes, left.validFromText, left.validToText, left.validFromQuote, left.validToQuote,
+            left.evidenceQuote, left.sourceSpan, mergedSourceTextSha256(left, right));
+    }
+
+    /** Rows merged from one chunk share its proof; conflicting proofs are dropped, never combined. */
+    private static String mergedSourceTextSha256(ExtractedRelation left, ExtractedRelation right) {
+        return Objects.equals(left.sourceTextSha256, right.sourceTextSha256) ? left.sourceTextSha256 : null;
+    }
+    private boolean hasTemporalEvidence() {
+        return validFromText != null || validToText != null || validFromQuote != null || validToQuote != null
+            || evidenceQuote != null || sourceSpan != null;
+    }
+
     public ExtractedRelation(
         String sourceEntityName,
         String targetEntityName,
@@ -34,6 +101,7 @@ public record ExtractedRelation(
             throw new IllegalArgumentException("weight must be finite");
         }
         attributes = normalizeAttributes(attributes);
+        sourceTextSha256 = sourceTextSha256 == null || sourceTextSha256.isBlank() ? null : sourceTextSha256;
     }
 
     private static Map<String, Object> normalizeAttributes(Map<String, Object> attributes) {

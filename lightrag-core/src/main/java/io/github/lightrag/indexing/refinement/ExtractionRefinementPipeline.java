@@ -40,7 +40,8 @@ public final class ExtractionRefinementPipeline {
                     extraction.chunk().id(),
                     extraction.extraction(),
                     extraction.llmCacheIds(),
-                    io.github.lightrag.indexing.MetadataKeys.filePathOf(extraction.chunk())
+                    io.github.lightrag.indexing.MetadataKeys.filePathOf(extraction.chunk()),
+                    extraction.chunk().text()
                 ))
                 .toList();
         }

@@ -17,6 +17,9 @@ import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationEdgeProjection;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.SourceTextProof;
+import io.github.lightrag.temporal.TemporalDiagnostics;
+import io.github.lightrag.temporal.TemporalValidationException;
 import io.github.lightrag.temporal.extraction.AssertionExtractionContract;
 import io.github.lightrag.temporal.extraction.AssertionExtractionValidator;
 import io.github.lightrag.temporal.extraction.ExtractedAssertion;
@@ -41,11 +44,8 @@ import java.util.Set;
  * Materializes temporal assertions for extracted relations whose ontology relation type declares a
  * temporal profile, then projects the affected predicate edges.
  *
- * <p>The extraction model emits no valid-time expressions, so an assertion only inherits a window
- * when its profile is document-scoped ({@code DOCUMENT_ONLY}); an assertion-only profile is stored
- * as time-unknown. Relations without a temporal profile remain graph-only. Projection is
- * synchronous because hosts do not run an outbox consumer: enqueuing events that never drain would
- * only inflate lag.
+ * <p>Assertion-scoped dates must be supported by unambiguous original chunk evidence. Explicit
+ * document-scoped contracts continue to inherit document validity. Projection is synchronous.
  */
 final class AssertionIngestWriter {
 
@@ -57,6 +57,7 @@ final class AssertionIngestWriter {
     private final Map<String, OntologyRelationType> temporalRelationTypes;
     private final ExtractionMode mode;
     private final AssertionExtractionValidator validator = new AssertionExtractionValidator();
+    private final TemporalAssertionValidator dateValidator = new TemporalAssertionValidator();
 
     private AssertionIngestWriter(
         String workspaceId,
@@ -139,8 +140,13 @@ final class AssertionIngestWriter {
         Set<String> edgeIds = new LinkedHashSet<>();
         int assertionCount = 0;
         int rejected = 0;
+        Set<ExtractedRelation> unsupportedDates = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         RuntimeException firstFailure = null;
+        TemporalValidationException sourceTextInconsistency = null;
+        int proofRepairs = 0;
         for (GraphAssembler.ChunkExtraction chunk : extractions) {
+            var evidenceByRelation = dateValidator.locate(chunk.sourceText(), chunk.extraction().relations());
+            String chunkSourceHash = SourceTextProof.sha256(chunk.sourceText());
             for (ExtractedRelation relation : chunk.extraction().relations()) {
                 for (String keyword : splitKeywords(relation.keywords())) {
                     OntologyRelationType relationType =
@@ -164,7 +170,10 @@ final class AssertionIngestWriter {
                             chunk,
                             documentId,
                             documentValidity,
-                            now
+                            now,
+                            evidenceByRelation.get(relation),
+                            unsupportedDates,
+                            chunkSourceHash
                         );
                         if (assertion == null) {
                             rejected++;
@@ -172,6 +181,34 @@ final class AssertionIngestWriter {
                         }
                         RelationAssertion stored = assertionStore.append(assertion);
                         if (stored.projectedEdgeId() == null) {
+                            rejected++;
+                            continue;
+                        }
+                        String declaredHash = relation.sourceTextSha256();
+                        String storedHash = stored.attributes() == null
+                            ? null
+                            : (String) stored.attributes().get(SourceTextProof.RESERVED_ATTRIBUTE);
+                        if (declaredHash != null && (storedHash == null || storedHash.isBlank())) {
+                            // The stored assertion predates content proofs (or lost the key). Never
+                            // overwrite history and never present the current text as its proof.
+                            proofRepairs++;
+                            log.warn(
+                                "temporal_assertion_event=source_proof_repair_required workspaceId={}"
+                                    + " documentId={} assertionId={}",
+                                workspaceId,
+                                documentId,
+                                stored.assertionId()
+                            );
+                            rejected++;
+                            continue;
+                        }
+                        if (declaredHash != null && !declaredHash.equals(storedHash)) {
+                            // Same idempotency input now maps to different source text: H1 -> H2.
+                            // Keep the stored fact, but do not claim this write proved it.
+                            sourceTextInconsistency = new TemporalValidationException(
+                                TemporalDiagnostics.TEMPORAL_SOURCE_TEXT_INCONSISTENT,
+                                "stored assertion source text proof differs from the current chunk"
+                            );
                             rejected++;
                             continue;
                         }
@@ -189,12 +226,14 @@ final class AssertionIngestWriter {
         int projectionCount = project(assertionStore, edgeIds, now, documentId);
         log.info(
             "temporal_assertion_event=ingested workspaceId={} documentId={} assertions={}"
-                + " projections={} rejected={}",
+                + " projections={} rejected={} fact_date_unsupported={} source_proof_repairs={}",
             workspaceId,
             documentId,
             assertionCount,
             projectionCount,
-            rejected
+            rejected,
+            unsupportedDates.size(),
+            proofRepairs
         );
         if (firstFailure != null) {
             log.warn(
@@ -203,6 +242,9 @@ final class AssertionIngestWriter {
                 documentId,
                 firstFailure
             );
+        }
+        if (sourceTextInconsistency != null) {
+            throw sourceTextInconsistency;
         }
     }
 
@@ -215,13 +257,29 @@ final class AssertionIngestWriter {
         GraphAssembler.ChunkExtraction chunk,
         String documentId,
         DocumentValiditySnapshot documentValidity,
-        Instant now
+        Instant now,
+        TemporalAssertionValidator.LocatedEvidence evidence,
+        Set<ExtractedRelation> unsupportedDates,
+        String chunkSourceHash
     ) {
+        String declaredHash = relation.sourceTextSha256();
+        if (declaredHash != null && !declaredHash.equals(chunkSourceHash)) {
+            log.warn(
+                "temporal_assertion_event=source_proof_mismatch workspaceId={} chunkId={} relationType={}",
+                workspaceId,
+                chunk.chunkId(),
+                relationType.identityId()
+            );
+            return null;
+        }
         Map<String, Object> attributes = new LinkedHashMap<>(relation.attributes());
+        // Only this SDK entry point may set the proof key; model or ontology attributes must not.
+        attributes.remove(SourceTextProof.RESERVED_ATTRIBUTE);
+        if (declaredHash != null) {
+            attributes.put(SourceTextProof.RESERVED_ATTRIBUTE, declaredHash);
+        }
         attributes.put("keywords", relation.keywords());
-        String quote = relation.description() == null || relation.description().isBlank()
-            ? null
-            : relation.description();
+        String quote = evidence == null ? null : evidence.quote();
         ExtractedAssertion extracted = ExtractedAssertion.builder()
             .relationType(relationType.identityId())
             .directionality(relationType.contract().directionality())
@@ -234,8 +292,8 @@ final class AssertionIngestWriter {
                 chunk.chunkId(),
                 documentId,
                 quote,
-                0,
-                0,
+                evidence == null ? 0 : evidence.span().start(),
+                evidence == null ? 0 : evidence.span().end(),
                 1.0d,
                 chunk.filePath().isBlank() ? null : chunk.filePath()
             ))
@@ -244,12 +302,16 @@ final class AssertionIngestWriter {
             .referenceTime(now)
             .textSupported(true)
             .build();
+        var dates = dateValidator.validate(relation, evidence, extracted, contract, documentValidity, now);
         ExtractionDecision decision = validator.validate(
             extracted,
             contract,
             Optional.ofNullable(documentValidity),
             now,
-            mode
+            contract.profile(extracted.relationType()).validity() == io.github.lightrag.temporal.ValidityRequirement.REQUIRED
+                && contract.profile(extracted.relationType()).validitySource() == io.github.lightrag.temporal.ValiditySource.ASSERTION_ONLY
+                ? ExtractionMode.STRICT : mode,
+            dates.time()
         );
         if (!decision.accepted()) {
             log.debug(
@@ -260,6 +322,9 @@ final class AssertionIngestWriter {
                 decision.reason()
             );
             return null;
+        }
+        if (dates.unsupported()) {
+            unsupportedDates.add(relation);
         }
         return decision.assertionOptional()
             .map(this::bindEdge)

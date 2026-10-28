@@ -852,7 +852,7 @@ public final class GraphMaterializationPipeline {
             assertionIngestWriter.write(
                 state.documentId(),
                 state.expectedGraph(),
-                toChunkExtractions(state.chunkSnapshots(), filePathsByChunkId(state.storedChunks()))
+                toChunkExtractions(state.chunkSnapshots(), filePathsByChunkId(state.storedChunks()), textsByChunkId(state.storedChunks()))
             );
         }
         long writeAt = System.nanoTime();
@@ -954,7 +954,8 @@ public final class GraphMaterializationPipeline {
                 chunkGraph,
                 toChunkExtractions(
                     List.of(chunkSnapshot),
-                    filePathsByChunkId(state.storedChunks())
+                    filePathsByChunkId(state.storedChunks()),
+                    textsByChunkId(state.storedChunks())
                 )
             );
         }
@@ -1211,7 +1212,8 @@ public final class GraphMaterializationPipeline {
                 extraction.chunkId(),
                 result,
                 extraction.llmCacheIds(),
-                extraction.filePath()
+                extraction.filePath(),
+                extraction.sourceText()
             ));
         }
         long entitiesAfter = validated.stream()
@@ -1372,7 +1374,11 @@ public final class GraphMaterializationPipeline {
                             relation.keywords(),
                             relation.description(),
                             relation.weight(),
-                            relation.attributes()
+                            relation.attributes(),
+                            relation.validFromText(), relation.validToText(),
+                            relation.validFromQuote(), relation.validToQuote(),
+                            relation.evidenceQuote(), relation.sourceSpan(),
+                            relation.sourceTextSha256()
                         ))
                         .toList(),
                     now,
@@ -1390,6 +1396,13 @@ public final class GraphMaterializationPipeline {
     static List<GraphAssembler.ChunkExtraction> toChunkExtractions(
         List<DocumentGraphSnapshotStore.ChunkGraphSnapshot> chunkSnapshots,
         Map<String, String> filePathsByChunkId
+    ) {
+        return toChunkExtractions(chunkSnapshots, filePathsByChunkId, Map.of());
+    }
+
+    static List<GraphAssembler.ChunkExtraction> toChunkExtractions(
+        List<DocumentGraphSnapshotStore.ChunkGraphSnapshot> chunkSnapshots,
+        Map<String, String> filePathsByChunkId, Map<String, String> textsByChunkId
     ) {
         return chunkSnapshots.stream()
             .map(snapshot -> new GraphAssembler.ChunkExtraction(
@@ -1411,15 +1424,28 @@ public final class GraphMaterializationPipeline {
                             relation.keywords(),
                             relation.description() == null ? "" : relation.description(),
                             relation.weight(),
-                            relation.attributes()
+                            relation.attributes(),
+                            relation.validFromText(), relation.validToText(),
+                            relation.validFromQuote(), relation.validToQuote(),
+                            relation.evidenceQuote(), relation.sourceSpan(),
+                            relation.sourceTextSha256()
                         ))
                         .toList(),
                     List.of()
                 ),
                 List.of(),
-                filePathsByChunkId.getOrDefault(snapshot.chunkId(), "")
+                filePathsByChunkId.getOrDefault(snapshot.chunkId(), ""),
+                textsByChunkId.getOrDefault(snapshot.chunkId(), "")
             ))
             .toList();
+    }
+
+    private static Map<String, String> textsByChunkId(List<Chunk> chunks) {
+        var texts = new LinkedHashMap<String, String>();
+        for (var chunk : chunks) {
+            texts.put(chunk.id(), chunk.text());
+        }
+        return texts;
     }
 
     private static Map<String, String> filePathsByChunkId(List<Chunk> chunks) {

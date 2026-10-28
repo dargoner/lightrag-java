@@ -95,6 +95,12 @@ public final class KnowledgeExtractor {
              - "target_entity": target entity name
              - "relationship_keywords": one or more high-level relationship keywords, separated by comma and space
              - "relationship_description": concise explanation of the relationship
+             - Optional "valid_from_text" / "valid_to_text": only explicit absolute dates stated for this relationship.
+             - For each supplied date, include its verbatim "valid_from_quote" / "valid_to_quote" and
+               a verbatim "evidence_quote" containing this relationship and both date quotes.
+             - Optional "source_span": {"start": ..., "end": ...}, half-open UTF-16 offsets in this chunk.
+             - Never infer fact dates from publication dates, relative expressions, metadata, or nearby unrelated facts.
+               Omit date fields when the relationship has no explicit date; do not claim it is timeless.
            - The "relationship_keywords" field must act like high-level relationship keywords, not a database-specific edge label.
 %2$s
 
@@ -177,7 +183,8 @@ public final class KnowledgeExtractor {
     private static final Set<String> RESERVED_ENTITY_ATTRIBUTES =
         Set.of("name", "type", "description", "aliases");
     private static final Set<String> RESERVED_RELATION_ATTRIBUTES =
-        Set.of("source_entity", "target_entity", "relationship_keywords", "relationship_description", "weight");
+        Set.of("source_entity", "target_entity", "relationship_keywords", "relationship_description", "weight",
+            "valid_from_text", "valid_to_text", "valid_from_quote", "valid_to_quote", "evidence_quote", "source_span");
     private static final String ENTITY_ATTRIBUTES_OUTPUT_SHAPE =
         ",\n           \"attributes\": {\"property\": \"value\"}";
     private static final String RELATION_ATTRIBUTES_OUTPUT_SHAPE =
@@ -516,7 +523,7 @@ public final class KnowledgeExtractor {
         String unrecoverableMessage
     ) {
         try {
-            return parseExtractionResult(response, chunk.id(), warnings, attributeDiagnostics);
+            return parseExtractionResult(response, chunk.id(), chunk.text(), warnings, attributeDiagnostics);
         } catch (ExtractionException failure) {
             // Upstream degrades an unrecoverable extraction payload to a warning plus an empty
             // result (operate.py:948-953) instead of failing the chunk; mirror that here so one
@@ -530,6 +537,7 @@ public final class KnowledgeExtractor {
     private ExtractionResult parseExtractionResult(
         String response,
         String context,
+        String sourceText,
         List<String> warnings,
         List<UnmatchedLabel> attributeDiagnostics
     ) {
@@ -540,9 +548,12 @@ public final class KnowledgeExtractor {
         // Upstream applies the nested variant to every string leaf of the parsed result
         // (operate.py:960); covers initial extraction and gleaning, which both parse here.
         repairLatexEscapeDamage(root, context);
+        String sourceTextSha256 = io.github.lightrag.temporal.SourceTextProof.sha256(sourceText);
         return new ExtractionResult(
             parseEntities(tolerantArray(root, "entities", context, warnings), context, attributeDiagnostics),
-            parseRelations(tolerantArray(root, "relations", context, warnings), context, attributeDiagnostics),
+            parseRelations(tolerantArray(root, "relations", context, warnings), context, attributeDiagnostics).stream()
+                .map(relation -> relation.withSourceTextSha256(sourceTextSha256))
+                .toList(),
             List.of()
         );
     }
@@ -795,6 +806,19 @@ public final class KnowledgeExtractor {
         return List.copyOf(aliases);
     }
 
+    private static String nullableText(JsonNode node) {
+        return node == null || !node.isTextual() || node.asText().isBlank() ? null : node.asText();
+    }
+
+    private static io.github.lightrag.types.Span parseSourceSpan(JsonNode node) {
+        if (node == null || !node.path("start").isIntegralNumber()
+            || !node.path("end").isIntegralNumber()
+            || !node.path("start").canConvertToInt() || !node.path("end").canConvertToInt()) {
+            return null;
+        }
+        return new io.github.lightrag.types.Span(node.path("start").asInt(), node.path("end").asInt());
+    }
+
     private List<ExtractedRelation> parseRelations(
         JsonNode relationsNode,
         String chunkId,
@@ -825,7 +849,13 @@ public final class KnowledgeExtractor {
                     // Upstream fixes the extraction-path weight at 1.0 (operate.py:1084): a model-supplied
                     // weight is ignored and the storage merge re-derives growth from the source ids.
                     1.0d,
-                    bound.values()
+                    bound.values(),
+                    nullableText(relationNode.get("valid_from_text")),
+                    nullableText(relationNode.get("valid_to_text")),
+                    nullableText(relationNode.get("valid_from_quote")),
+                    nullableText(relationNode.get("valid_to_quote")),
+                    nullableText(relationNode.get("evidence_quote")),
+                    parseSourceSpan(relationNode.get("source_span"))
                 ));
             } catch (IllegalArgumentException ignored) {
                 // Skip malformed relation rows while preserving valid rows.
@@ -893,7 +923,12 @@ public final class KnowledgeExtractor {
                 normalizedText(relationNode.get("relationship_description")),
                 1.0d,
                 parseSupportingChunkIndexes(relationNode.get("supportingChunkIndexes")),
-                bound.values()
+                bound.values(),
+                nullableText(relationNode.get("valid_from_text")),
+                nullableText(relationNode.get("valid_to_text")),
+                nullableText(relationNode.get("valid_from_quote")),
+                nullableText(relationNode.get("valid_to_quote")),
+                nullableText(relationNode.get("evidence_quote"))
             ));
         }
         return List.copyOf(relations);
@@ -1306,7 +1341,13 @@ public final class KnowledgeExtractor {
                     canonicalKeywords(candidate.keywords()),
                     candidate.description(),
                     candidate.weight(),
-                    candidate.attributes()
+                    candidate.attributes(),
+                    candidate.validFromText(),
+                    candidate.validToText(),
+                    candidate.validFromQuote(),
+                    candidate.validToQuote(),
+                    candidate.evidenceQuote(),
+                    null
                 ),
                 supportingChunkIds
             ));
@@ -1379,7 +1420,7 @@ public final class KnowledgeExtractor {
             // fixed 1.0 extraction weight; summing would double-count one chunk's evidence.
             Math.max(left.weight(), right.weight()),
             AttributeValues.merge(left.attributes(), right.attributes())
-        );
+        ).withMergedTemporalEvidence(left, right);
     }
 
     private static ExtractionResult sanitizeAliasConflicts(ExtractionResult result) {

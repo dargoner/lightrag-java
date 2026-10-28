@@ -30,6 +30,25 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class KnowledgeExtractorTest {
     @Test
+    void parsesOptionalTemporalEvidenceWithoutTreatingItAsAnAttribute() {
+        var model = new RecordingChatModel("""
+            {"entities": [{"name":"A","type":"entity","description":"","aliases":[]},
+                          {"name":"B","type":"entity","description":"","aliases":[]}],
+             "relations": [{"source_entity":"A","target_entity":"B","relationship_keywords":"owns",
+               "relationship_description":"ownership","valid_from_text":"2024-01-02",
+               "valid_from_quote":"2024-01-02","evidence_quote":"A owns B since 2024-01-02.",
+               "source_span":{"start":0,"end":25}}]}
+            """);
+        var relation = new KnowledgeExtractor(model, 0, 10_000)
+            .extract(chunk("A owns B since 2024-01-02.")).relations().get(0);
+        assertThat(relation.validFromText()).isEqualTo("2024-01-02");
+        assertThat(relation.validFromQuote()).isEqualTo("2024-01-02");
+        assertThat(relation.evidenceQuote()).isEqualTo("A owns B since 2024-01-02.");
+        assertThat(relation.sourceSpan()).isEqualTo(new io.github.lightrag.types.Span(0, 25));
+        assertThat(relation.attributes()).isEmpty();
+    }
+
+    @Test
     void gleansAdditionalEntitiesWhenConfigured() {
         var chatModel = new RecordingChatModel(
             """
@@ -345,7 +364,7 @@ class KnowledgeExtractorTest {
             new ExtractedEntity("提取类型", "类型", "购买拍卖自住住房提取", List.of())
         );
         assertThat(result.relations()).containsExactly(
-            new ExtractedRelation("提取申请", "提取类型", "关联类型", "提取申请属于该提取类型", 1.0d)
+            proved(new ExtractedRelation("提取申请", "提取类型", "关联类型", "提取申请属于该提取类型", 1.0d), "提取申请属于提取类型")
         );
     }
 
@@ -387,7 +406,7 @@ class KnowledgeExtractorTest {
         var result = extractor.extract(chunk("Alice works with Bob"));
 
         assertThat(result.relations()).containsExactly(
-            new ExtractedRelation("Alice", "Bob", "works_with", "collaboration", 1.0d)
+            proved(new ExtractedRelation("Alice", "Bob", "works_with", "collaboration", 1.0d), "Alice works with Bob")
         );
     }
 
@@ -499,8 +518,8 @@ class KnowledgeExtractorTest {
         var result = extractor.extract(chunk("Alice works with Bob and Charlie"));
 
         assertThat(result.relations()).containsExactly(
-            new ExtractedRelation("Alice", "Bob", "works_with", "collaboration", 1.0d),
-            new ExtractedRelation("Alice", "Charlie", "reviews", "review chain", 1.0d)
+            proved(new ExtractedRelation("Alice", "Bob", "works_with", "collaboration", 1.0d), "Alice works with Bob and Charlie"),
+            proved(new ExtractedRelation("Alice", "Charlie", "reviews", "review chain", 1.0d), "Alice works with Bob and Charlie")
         );
     }
 
@@ -544,7 +563,7 @@ class KnowledgeExtractorTest {
         var result = extractor.extract(chunk("Alice works with Bob"));
 
         assertThat(result.relations()).containsExactly(
-            new ExtractedRelation("Alice", "Bob", "works_with", "longer collaboration description", 1.0d)
+            proved(new ExtractedRelation("Alice", "Bob", "works_with", "longer collaboration description", 1.0d), "Alice works with Bob")
         );
     }
 
@@ -588,7 +607,7 @@ class KnowledgeExtractorTest {
         var result = extractor.extract(chunk("Alice works with Bob on retrieval systems"));
 
         assertThat(result.relations()).containsExactly(
-            new ExtractedRelation("Alice", "Bob", "collaboration, research", "longer collaboration description", 1.0d)
+            proved(new ExtractedRelation("Alice", "Bob", "collaboration, research", "longer collaboration description", 1.0d), "Alice works with Bob on retrieval systems")
         );
     }
 
@@ -632,7 +651,7 @@ class KnowledgeExtractorTest {
         var result = extractor.extract(chunk("Alice depends on Bob's architecture guidance"));
 
         assertThat(result.relations()).containsExactly(
-            new ExtractedRelation("Alice", "Bob", "architecture, dependency", "longer dependency description", 1.0d)
+            proved(new ExtractedRelation("Alice", "Bob", "architecture, dependency", "longer dependency description", 1.0d), "Alice depends on Bob's architecture guidance")
         );
     }
 
@@ -841,7 +860,7 @@ class KnowledgeExtractorTest {
         var result = extractor.extract(chunk("Alice works with Bob on retrieval systems"));
 
         assertThat(result.relations()).containsExactly(
-            new ExtractedRelation("Alice", "Bob", "collaboration, research", "longer collaboration description", 1.0d)
+            proved(new ExtractedRelation("Alice", "Bob", "collaboration, research", "longer collaboration description", 1.0d), "Alice works with Bob on retrieval systems")
         );
     }
 
@@ -1144,7 +1163,7 @@ class KnowledgeExtractorTest {
 
         assertThat(result.entities()).isEmpty();
         assertThat(result.relations()).containsExactly(
-            new ExtractedRelation("Alice", "Bob", "works_with", "collaboration", 1.0d)
+            proved(new ExtractedRelation("Alice", "Bob", "works_with", "collaboration", 1.0d), "Alice works with Bob")
         );
         assertThat(result.warnings()).containsExactly(
             "knowledge extraction response field 'entities' is not an array; treating it as empty"
@@ -1304,6 +1323,10 @@ class KnowledgeExtractorTest {
             validator,
             true
         );
+    }
+
+    private static ExtractedRelation proved(ExtractedRelation relation, String chunkText) {
+        return relation.withSourceTextSha256(io.github.lightrag.temporal.SourceTextProof.sha256(chunkText));
     }
 
     private static Chunk chunk(String text) {

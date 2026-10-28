@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 
 public final class DefaultAttributionResolver implements AttributionResolver {
@@ -26,12 +27,16 @@ public final class DefaultAttributionResolver implements AttributionResolver {
         for (var chunk : window.chunks()) {
             patches.put(chunk.id(), new MutableChunkPatch(chunk.id()));
         }
+        var chunksById = new LinkedHashMap<String, io.github.lightrag.types.Chunk>();
+        for (var chunk : window.chunks()) {
+            chunksById.put(chunk.id(), chunk);
+        }
 
         for (var entityPatch : refinedWindow.entityPatches()) {
             distributeEntityPatch(entityPatch, patches);
         }
         for (var relationPatch : refinedWindow.relationPatches()) {
-            distributeRelationPatch(relationPatch, patches, window);
+            distributeRelationPatch(relationPatch, patches, window, chunksById);
         }
 
         return patches.values().stream()
@@ -59,7 +64,8 @@ public final class DefaultAttributionResolver implements AttributionResolver {
     private void distributeRelationPatch(
         RefinedRelationPatch relationPatch,
         LinkedHashMap<String, MutableChunkPatch> patches,
-        RefinementWindow window
+        RefinementWindow window,
+        Map<String, io.github.lightrag.types.Chunk> chunksById
     ) {
         var targetChunkIds = relationPatch.supportingChunkIds();
         if (targetChunkIds.isEmpty() || targetChunkIds.stream().noneMatch(patches::containsKey)) {
@@ -71,9 +77,67 @@ public final class DefaultAttributionResolver implements AttributionResolver {
         for (var chunkId : targetChunkIds) {
             var patch = patches.get(chunkId);
             if (patch != null) {
-                patch.addRelation(relationPatch.relation());
+                var chunk = chunksById.get(chunkId);
+                patch.addRelation(localize(relationPatch.relation(), chunk == null ? null : chunk.text()));
             }
         }
+    }
+
+    /**
+     * Re-proves a window-level relation against one attributed chunk. Window coordinates are never
+     * reused: each quote must occur exactly once in this chunk, and the proof is the hash of this
+     * chunk's text. Unprovable evidence is dropped so the assertion stays UNKNOWN (or is rejected
+     * by a REQUIRED contract), instead of inheriting another chunk's window.
+     */
+    static ExtractedRelation localize(ExtractedRelation relation, String chunkText) {
+        String hash = io.github.lightrag.temporal.SourceTextProof.sha256(chunkText);
+        if (chunkText == null) {
+            return withoutTemporalEvidence(relation, hash);
+        }
+        boolean declared = relation.validFromQuote() != null
+            || relation.validToQuote() != null
+            || relation.evidenceQuote() != null;
+        String fromQuote = uniqueQuote(chunkText, relation.validFromQuote());
+        String toQuote = uniqueQuote(chunkText, relation.validToQuote());
+        String evidenceQuote = uniqueQuote(chunkText, relation.evidenceQuote());
+        if (declared && fromQuote == null && toQuote == null && evidenceQuote == null) {
+            return withoutTemporalEvidence(relation, hash);
+        }
+        return new ExtractedRelation(
+            relation.sourceEntityName(),
+            relation.targetEntityName(),
+            relation.keywords(),
+            relation.description(),
+            relation.weight(),
+            relation.attributes(),
+            relation.validFromText(),
+            relation.validToText(),
+            fromQuote,
+            toQuote,
+            evidenceQuote,
+            null,
+            hash
+        );
+    }
+
+    private static ExtractedRelation withoutTemporalEvidence(ExtractedRelation relation, String hash) {
+        return new ExtractedRelation(
+            relation.sourceEntityName(),
+            relation.targetEntityName(),
+            relation.keywords(),
+            relation.description(),
+            relation.weight(),
+            relation.attributes(),
+            null, null, null, null, null, null, hash
+        );
+    }
+
+    private static String uniqueQuote(String text, String quote) {
+        if (quote == null || quote.isBlank()) {
+            return null;
+        }
+        int first = text.indexOf(quote);
+        return first >= 0 && text.indexOf(quote, first + 1) < 0 ? quote : null;
     }
 
     private static List<String> fallbackRelationChunkIds(ExtractedRelation relation, RefinementWindow window) {
@@ -138,7 +202,7 @@ public final class DefaultAttributionResolver implements AttributionResolver {
             first.description(),
             first.weight(),
             AttributeValues.merge(first.attributes(), incoming.attributes())
-        );
+        ).withMergedTemporalEvidence(first, incoming);
     }
 
     private static String normalize(String value) {

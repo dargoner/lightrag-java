@@ -1543,7 +1543,8 @@ public final class IndexingPipeline {
                 extraction.chunkId(),
                 result,
                 extraction.llmCacheIds(),
-                extraction.filePath()
+                extraction.filePath(),
+                extraction.sourceText()
             ));
         }
         return List.copyOf(validated);
@@ -2617,7 +2618,11 @@ public final class IndexingPipeline {
                             relation.keywords(),
                             relation.description(),
                             relation.weight(),
-                            relation.attributes()
+                            relation.attributes(),
+                            relation.validFromText(), relation.validToText(),
+                            relation.validFromQuote(), relation.validToQuote(),
+                            relation.evidenceQuote(), relation.sourceSpan(),
+                            relation.sourceTextSha256()
                         ))
                         .toList(),
                     now,

@@ -12,11 +12,29 @@ public record WindowRelationCandidate(
     String description,
     Double weight,
     List<Integer> supportingChunkIndexes,
-    Map<String, Object> attributes
+    Map<String, Object> attributes,
+    String validFromText,
+    String validToText,
+    String validFromQuote,
+    String validToQuote,
+    String evidenceQuote
 ) {
     public WindowRelationCandidate {
         supportingChunkIndexes = supportingChunkIndexes == null ? List.of() : List.copyOf(supportingChunkIndexes);
         attributes = AttributeValues.merge(Map.of(), attributes);
+    }
+
+    public WindowRelationCandidate(
+        String sourceEntityName,
+        String targetEntityName,
+        String keywords,
+        String description,
+        Double weight,
+        List<Integer> supportingChunkIndexes,
+        Map<String, Object> attributes
+    ) {
+        this(sourceEntityName, targetEntityName, keywords, description, weight, supportingChunkIndexes, attributes,
+            null, null, null, null, null);
     }
 
     public WindowRelationCandidate(

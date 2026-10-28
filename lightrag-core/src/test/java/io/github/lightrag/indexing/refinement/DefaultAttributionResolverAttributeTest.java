@@ -88,7 +88,8 @@ class DefaultAttributionResolverAttributeTest {
                 "works_with",
                 "first",
                 1.0d,
-                Map.of("since", "2020-01-01", "confidence", 0.9d)));
+                Map.of("since", "2020-01-01", "confidence", 0.9d))
+                .withSourceTextSha256(io.github.lightrag.temporal.SourceTextProof.sha256("Alice works with Bob")));
     }
 
     private static Chunk chunk(String chunkId, String text) {

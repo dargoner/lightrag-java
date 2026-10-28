@@ -42,7 +42,8 @@ class ExtractionRefinementPipelineTest {
                 "chunk-1",
                 primary.get(0).extraction(),
                 List.of(),
-                io.github.lightrag.indexing.MetadataKeys.DEFAULT_FILE_PATH
+                io.github.lightrag.indexing.MetadataKeys.DEFAULT_FILE_PATH,
+                "订单系统依赖"
             )
         );
     }
@@ -117,7 +118,8 @@ class ExtractionRefinementPipelineTest {
                 "chunk-1",
                 primary.get(0).extraction(),
                 List.of(),
-                io.github.lightrag.indexing.MetadataKeys.DEFAULT_FILE_PATH
+                io.github.lightrag.indexing.MetadataKeys.DEFAULT_FILE_PATH,
+                "订单系统依赖PostgreSQL进行事务存储"
             )
         );
     }

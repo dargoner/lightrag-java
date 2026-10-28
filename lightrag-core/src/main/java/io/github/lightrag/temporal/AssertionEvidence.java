@@ -14,7 +14,7 @@ public record AssertionEvidence(
     public AssertionEvidence {
         chunkId = Objects.requireNonNull(chunkId, "chunkId").strip();
         documentId = documentId == null ? null : documentId.strip();
-        quote = quote == null ? null : quote.strip();
+        quote = quote == null || quote.isBlank() ? null : quote;
         sourceFile = sourceFile == null ? null : sourceFile.strip();
         if (chunkId.isEmpty()) {
             throw new TemporalValidationException(
