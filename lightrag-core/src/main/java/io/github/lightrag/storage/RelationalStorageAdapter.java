@@ -4,6 +4,7 @@ import io.github.lightrag.temporal.DocumentValidityStore;
 import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.SourceReplacementStore;
 import java.util.Optional;
 
 public interface RelationalStorageAdapter extends AutoCloseable {
@@ -51,6 +52,13 @@ public interface RelationalStorageAdapter extends AutoCloseable {
     }
 
     default Optional<RelationProjectionStore> relationProjectionStore() {
+        return Optional.empty();
+    }
+
+    /**
+     * Returns the source replacement ledger when the adapter persists it.
+     */
+    default Optional<SourceReplacementStore> sourceReplacementStore() {
         return Optional.empty();
     }
 
@@ -149,6 +157,10 @@ public interface RelationalStorageAdapter extends AutoCloseable {
         }
 
         default Optional<RelationProjectionStore> relationProjectionStore() {
+            return Optional.empty();
+        }
+
+        default Optional<SourceReplacementStore> sourceReplacementStore() {
             return Optional.empty();
         }
     }

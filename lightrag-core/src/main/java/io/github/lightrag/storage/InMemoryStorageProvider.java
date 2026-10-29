@@ -17,10 +17,12 @@ import io.github.lightrag.temporal.DocumentValidityStore;
 import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.SourceReplacementStore;
 import io.github.lightrag.temporal.StoreBackedTemporalStateStore;
 import io.github.lightrag.temporal.TemporalGraphView;
 import io.github.lightrag.temporal.TemporalStateStore;
 import io.github.lightrag.temporal.assertion.InMemoryRelationAssertionStore;
+import io.github.lightrag.temporal.assertion.InMemorySourceReplacementStore;
 import io.github.lightrag.temporal.document.InMemoryDocumentValidityStore;
 import io.github.lightrag.temporal.projection.DefaultTemporalGraphView;
 import io.github.lightrag.temporal.projection.InMemoryRelationProjectionOutbox;
@@ -59,6 +61,7 @@ public final class InMemoryStorageProvider implements AtomicStorageProvider {
     private final InMemoryDocumentValidityStore documentValidityStore;
     private final InMemoryRelationProjectionStore relationProjectionStore;
     private final InMemoryRelationProjectionOutbox relationProjectionOutbox;
+    private final InMemorySourceReplacementStore sourceReplacementStore;
     private final TemporalStateStore temporalStateStore;
 
     public InMemoryStorageProvider() {
@@ -95,6 +98,7 @@ public final class InMemoryStorageProvider implements AtomicStorageProvider {
         this.documentValidityStore = new InMemoryDocumentValidityStore();
         this.relationProjectionStore = new InMemoryRelationProjectionStore();
         this.relationProjectionOutbox = new InMemoryRelationProjectionOutbox();
+        this.sourceReplacementStore = new InMemorySourceReplacementStore();
         this.temporalStateStore = new StoreBackedTemporalStateStore(
             relationAssertionStore,
             relationAssertionStore,
@@ -213,6 +217,11 @@ public final class InMemoryStorageProvider implements AtomicStorageProvider {
     @Override
     public RelationProjectionOutbox relationProjectionOutbox() {
         return relationProjectionOutbox;
+    }
+
+    @Override
+    public SourceReplacementStore sourceReplacementStore() {
+        return sourceReplacementStore;
     }
 
     @Override

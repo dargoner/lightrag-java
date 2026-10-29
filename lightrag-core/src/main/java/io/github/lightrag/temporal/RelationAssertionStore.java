@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -53,6 +54,78 @@ public interface RelationAssertionStore {
     );
 
     void markRetracted(String workspaceId, String assertionId, Instant at, String reason);
+
+    /**
+     * Retracts {@code assertionId} and persists {@code audit} as the durable retraction record.
+     *
+     * <p>Implementations that own a retraction audit table must perform both writes in one
+     * transaction: a state change without its audit row, or an audit row for a rejected state
+     * change, is a defect. The default keeps reference stores working by delegating the state
+     * change and recording the audit separately.</p>
+     */
+    default void markRetracted(String workspaceId, String assertionId, Instant at, RetractionAudit audit) {
+        var effective = Objects.requireNonNull(audit, "audit");
+        markRetracted(workspaceId, assertionId, at, effective.reason());
+        recordRetraction(new AssertionRetraction(workspaceId, assertionId, at, effective));
+    }
+
+    /**
+     * Persists {@code retraction} without changing assertion state. Stores without an audit table
+     * accept the call and keep the reason only in {@code markRetracted} arguments.
+     */
+    default void recordRetraction(AssertionRetraction retraction) {
+        Objects.requireNonNull(retraction, "retraction");
+    }
+
+    /**
+     * Returns the persisted retraction audit of {@code assertionId}, when the store retains one.
+     */
+    default Optional<AssertionRetraction> findRetraction(String workspaceId, String assertionId) {
+        return Optional.empty();
+    }
+
+    /**
+     * Returns every assertion, <em>in any status</em>, whose direct source chunk or evidence chunk
+     * belongs to {@code chunkIds}. This is the candidate set for converging a replaced source, and
+     * the edge set that must be re-projected; it never widens to the document or the workspace.
+     *
+     * <p>The default scans {@link #exportAll} because a reference store holds no chunk index.
+     * Production stores override it with a chunk-scoped query.</p>
+     */
+    default List<RelationAssertion> findBySourceChunks(String workspaceId, java.util.Collection<String> chunkIds) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        if (chunkIds == null || chunkIds.isEmpty()) {
+            return List.of();
+        }
+        var wanted = new java.util.HashSet<String>();
+        for (String chunkId : chunkIds) {
+            if (chunkId != null && !chunkId.isBlank()) {
+                wanted.add(chunkId.strip());
+            }
+        }
+        if (wanted.isEmpty()) {
+            return List.of();
+        }
+        List<RelationAssertion> matches = new ArrayList<>();
+        for (RelationAssertion assertion : exportAll(workspaceId)) {
+            if (isSourcedFrom(assertion, wanted)) {
+                matches.add(assertion);
+            }
+        }
+        return List.copyOf(matches);
+    }
+
+    private static boolean isSourcedFrom(RelationAssertion assertion, java.util.Set<String> chunkIds) {
+        if (assertion.sourceChunkId() != null && chunkIds.contains(assertion.sourceChunkId())) {
+            return true;
+        }
+        for (AssertionEvidence evidence : assertion.evidence()) {
+            if (evidence.chunkId() != null && chunkIds.contains(evidence.chunkId())) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * Returns every assertion in the workspace, including superseded and retracted history, in

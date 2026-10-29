@@ -85,7 +85,9 @@ class MySqlTemporalStoresTest extends TemporalJdbcStoresContractTest {
                 "document_lifecycle_event",
                 "document_provision_validity",
                 "relation_projection_outbox",
-                "relation_edge_projection"
+                "relation_edge_projection",
+                "relation_source_replacement",
+                "relation_assertion_retraction"
             }) {
                 statement.setString(1, MYSQL.getDatabaseName());
                 statement.setString(2, config.tableName(table));

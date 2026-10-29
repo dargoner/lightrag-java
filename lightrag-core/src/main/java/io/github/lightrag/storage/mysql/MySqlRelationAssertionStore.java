@@ -5,6 +5,7 @@ import io.github.lightrag.temporal.AssertionEvidence;
 import io.github.lightrag.temporal.AssertionPage;
 import io.github.lightrag.temporal.AssertionParticipant;
 import io.github.lightrag.temporal.AssertionQuery;
+import io.github.lightrag.temporal.AssertionRetraction;
 import io.github.lightrag.temporal.AssertionStatus;
 import io.github.lightrag.temporal.Direction;
 import io.github.lightrag.temporal.Directionality;
@@ -14,6 +15,7 @@ import io.github.lightrag.temporal.FactIdentity;
 import io.github.lightrag.temporal.ProjectionState;
 import io.github.lightrag.temporal.RelationAssertion;
 import io.github.lightrag.temporal.RelationAssertionStore;
+import io.github.lightrag.temporal.RetractionAudit;
 import io.github.lightrag.temporal.TemporalDiagnostics;
 import io.github.lightrag.temporal.TemporalValidationException;
 import io.github.lightrag.temporal.TimeInterval;
@@ -31,6 +33,8 @@ import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -45,6 +49,12 @@ import java.util.Optional;
  * supersededAt > k) && (retractedAt is null || retractedAt > k)} with {@code k = knownAsOf ?? now}.
  */
 public final class MySqlRelationAssertionStore implements RelationAssertionStore, AssertionLinkStore {
+
+    /**
+     * Upper bound of chunk ids per {@code IN} list; larger candidate sets are queried in batches and
+     * merged by assertion id so a document-wide replacement cannot exhaust statement parameters.
+     */
+    private static final int SOURCE_CHUNK_BATCH_SIZE = 500;
 
     private static final String COLUMNS =
         "assertion_id, fact_id, version_no, idempotency_key, ontology_version, contract_hash, "
@@ -67,6 +77,7 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
     private final String participantTable;
     private final String evidenceTable;
     private final String linkTable;
+    private final String retractionTable;
 
     public MySqlRelationAssertionStore(DataSource dataSource, MySqlStorageConfig config) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config);
@@ -79,6 +90,7 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
         this.participantTable = storageConfig.qualifiedTableName("relation_assertion_participant");
         this.evidenceTable = storageConfig.qualifiedTableName("relation_assertion_evidence");
         this.linkTable = storageConfig.qualifiedTableName("assertion_supersede_link");
+        this.retractionTable = storageConfig.qualifiedTableName("relation_assertion_retraction");
     }
 
     @Override
@@ -181,6 +193,56 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
         return page(workspaceId, visibilityQuery(workspaceId, query), cursor, limit);
     }
 
+    /**
+     * Candidate set for converging a replaced source. No status filter is applied: the caller
+     * decides which candidates are still ACTIVE and must be retracted. Both the direct source chunk
+     * and the evidence chunk index are consulted, so an assertion quoted from a replaced chunk is
+     * found even when its own source chunk survived.
+     */
+    @Override
+    public List<RelationAssertion> findBySourceChunks(String workspaceId, Collection<String> chunkIds) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        var distinct = new LinkedHashSet<String>();
+        if (chunkIds != null) {
+            for (String chunkId : chunkIds) {
+                if (chunkId != null && !chunkId.isBlank()) {
+                    distinct.add(chunkId.strip());
+                }
+            }
+        }
+        if (distinct.isEmpty()) {
+            return List.of();
+        }
+        List<String> wanted = List.copyOf(distinct);
+        return connectionAccess.withConnection(connection -> {
+            Map<String, RelationAssertion> merged = new LinkedHashMap<>();
+            for (int start = 0; start < wanted.size(); start += SOURCE_CHUNK_BATCH_SIZE) {
+                List<String> batch = wanted.subList(
+                    start,
+                    Math.min(start + SOURCE_CHUNK_BATCH_SIZE, wanted.size())
+                );
+                var sql = new Sql(workspaceId);
+                sql.and("workspace_id = ?", workspaceId);
+                String placeholders = placeholders(batch.size());
+                sql.and(
+                    "(source_chunk_id IN (" + placeholders + ")"
+                        + " OR EXISTS (SELECT 1 FROM " + evidenceTable + " ev"
+                        + " WHERE ev.workspace_id = a.workspace_id"
+                        + " AND ev.assertion_id = a.assertion_id"
+                        + " AND ev.chunk_id IN (" + placeholders + ")))",
+                    chunkParameters(batch)
+                );
+                for (RelationAssertion assertion : read(connection, sql, assertionTable, 0)) {
+                    merged.putIfAbsent(assertion.assertionId(), assertion);
+                }
+            }
+            List<RelationAssertion> matches = new ArrayList<>(merged.values());
+            matches.sort(Comparator.comparing(RelationAssertion::recordedAt)
+                .thenComparing(RelationAssertion::assertionId));
+            return List.copyOf(matches);
+        });
+    }
+
     @Override
     public List<FactBinding> findActiveFacts(
         String workspaceId,
@@ -280,7 +342,18 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
 
     @Override
     public void markRetracted(String workspaceId, String assertionId, Instant at, String reason) {
+        markRetracted(workspaceId, assertionId, at, RetractionAudit.manual(reason));
+    }
+
+    /**
+     * Retracts the assertion and writes its audit row in one transaction. A rejected transition (the
+     * assertion already left ACTIVE) leaves no audit row, so the table only describes retractions
+     * this store actually performed.
+     */
+    @Override
+    public void markRetracted(String workspaceId, String assertionId, Instant at, RetractionAudit audit) {
         Objects.requireNonNull(at, "at");
+        var retractionAudit = Objects.requireNonNull(audit, "audit");
         connectionAccess.withConnection(connection -> inTransaction(connection, () -> {
             RelationAssertion current = findRaw(connection, workspaceId, assertionId);
             if (current == null) {
@@ -293,22 +366,48 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
                 // First terminal state wins.
                 return null;
             }
-            try (PreparedStatement statement = connection.prepareStatement(
-                """
-                UPDATE %s
-                SET status = 'RETRACTED', retracted_at_ms = ?, end_reason = 'RETRACTION'
-                WHERE workspace_id = ?
-                  AND assertion_id = ?
-                  AND status = 'ACTIVE'
-                """.formatted(assertionTable)
-            )) {
-                MySqlTemporalCodec.setInstant(statement, 1, at);
-                statement.setString(2, workspaceId);
-                statement.setString(3, assertionId);
-                statement.executeUpdate();
+            if (!retract(connection, workspaceId, assertionId, at)) {
+                return null;
             }
+            insertRetraction(connection, new AssertionRetraction(
+                workspaceId, assertionId, at, retractionAudit
+            ));
             return null;
         }));
+    }
+
+    @Override
+    public void recordRetraction(AssertionRetraction retraction) {
+        var record = Objects.requireNonNull(retraction, "retraction");
+        connectionAccess.withConnection(connection -> {
+            insertRetraction(connection, record);
+            return null;
+        });
+    }
+
+    @Override
+    public Optional<AssertionRetraction> findRetraction(String workspaceId, String assertionId) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(assertionId, "assertionId");
+        return connectionAccess.withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                """
+                SELECT workspace_id, assertion_id, retracted_at_ms, reason, actor, task_id, operation_id
+                FROM %s
+                WHERE workspace_id = ?
+                  AND assertion_id = ?
+                """.formatted(retractionTable)
+            )) {
+                statement.setString(1, workspaceId);
+                statement.setString(2, assertionId);
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    if (!resultSet.next()) {
+                        return Optional.empty();
+                    }
+                    return Optional.of(readRetraction(resultSet));
+                }
+            }
+        });
     }
 
     @Override
@@ -400,7 +499,9 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
         Objects.requireNonNull(workspaceId, "workspaceId");
         Objects.requireNonNull(assertions, "assertions");
         connectionAccess.withConnection(connection -> inTransaction(connection, () -> {
-            for (String table : List.of(evidenceTable, participantTable, linkTable, assertionTable)) {
+            for (String table : List.of(
+                evidenceTable, participantTable, linkTable, retractionTable, assertionTable
+            )) {
                 try (PreparedStatement statement = connection.prepareStatement(
                     "DELETE FROM " + table + " WHERE workspace_id = ?"
                 )) {
@@ -959,6 +1060,78 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
             MySqlTemporalCodec.setInstant(statement, 4, at);
             statement.executeUpdate();
         }
+    }
+
+    private boolean retract(Connection connection, String workspaceId, String assertionId, Instant at)
+        throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            """
+            UPDATE %s
+            SET status = 'RETRACTED', retracted_at_ms = ?, end_reason = 'RETRACTION'
+            WHERE workspace_id = ?
+              AND assertion_id = ?
+              AND status = 'ACTIVE'
+            """.formatted(assertionTable)
+        )) {
+            MySqlTemporalCodec.setInstant(statement, 1, at);
+            statement.setString(2, workspaceId);
+            statement.setString(3, assertionId);
+            return statement.executeUpdate() > 0;
+        }
+    }
+
+    /**
+     * The audit row is keyed by {@code (workspace_id, assertion_id)} and an existing row wins: the
+     * first reason a retraction was performed for is the one kept, which keeps a replayed
+     * convergence from rewriting audit history.
+     */
+    private void insertRetraction(Connection connection, AssertionRetraction retraction) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            """
+            INSERT INTO %s (
+                workspace_id, assertion_id, retracted_at_ms, reason, actor, task_id, operation_id,
+                recorded_at_ms
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE assertion_id = assertion_id
+            """.formatted(retractionTable)
+        )) {
+            statement.setString(1, retraction.workspaceId());
+            statement.setString(2, retraction.assertionId());
+            MySqlTemporalCodec.setInstant(statement, 3, retraction.retractedAt());
+            statement.setString(4, retraction.audit().reason());
+            statement.setString(5, retraction.audit().actor());
+            statement.setString(6, retraction.audit().taskId());
+            statement.setString(7, retraction.audit().operationId());
+            MySqlTemporalCodec.setInstant(statement, 8, Instant.now());
+            statement.executeUpdate();
+        }
+    }
+
+    private static AssertionRetraction readRetraction(ResultSet resultSet) throws SQLException {
+        return new AssertionRetraction(
+            resultSet.getString("workspace_id"),
+            resultSet.getString("assertion_id"),
+            MySqlTemporalCodec.instant(resultSet, "retracted_at_ms"),
+            new RetractionAudit(
+                resultSet.getString("reason"),
+                resultSet.getString("actor"),
+                resultSet.getString("task_id"),
+                resultSet.getString("operation_id")
+            )
+        );
+    }
+
+    /**
+     * Binds the chunk ids twice: once for the source-chunk branch and once for the evidence branch.
+     */
+    private static Object[] chunkParameters(List<String> chunkIds) {
+        Object[] parameters = new Object[chunkIds.size() * 2];
+        for (int index = 0; index < chunkIds.size(); index++) {
+            parameters[index] = chunkIds.get(index);
+            parameters[index + chunkIds.size()] = chunkIds.get(index);
+        }
+        return parameters;
     }
 
     private boolean isLinked(Connection connection, String workspaceId, String previous, String next)

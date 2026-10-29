@@ -4,6 +4,7 @@ import io.github.lightrag.temporal.DocumentValidityStore;
 import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.SourceReplacementStore;
 import io.github.lightrag.temporal.TemporalDiagnostics;
 import io.github.lightrag.temporal.StoreBackedTemporalStateStore;
 import io.github.lightrag.temporal.TemporalGraphView;
@@ -141,6 +142,12 @@ public final class StorageCoordinator implements AtomicStorageProvider, AutoClos
     @Override
     public RelationProjectionStore relationProjectionStore() {
         return projectionStore("relationProjectionStore");
+    }
+
+    @Override
+    public SourceReplacementStore sourceReplacementStore() {
+        return relationalAdapter.sourceReplacementStore()
+            .orElseThrow(() -> unsupported("sourceReplacementStore"));
     }
 
     @Override

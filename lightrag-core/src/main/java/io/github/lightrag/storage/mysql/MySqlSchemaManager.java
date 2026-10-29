@@ -101,7 +101,8 @@ public final class MySqlSchemaManager {
             new Migration(2, versionTwoStatements()),
             new Migration(3, versionThreeStatements()),
             new Migration(4, versionFourStatements()),
-            new Migration(5, versionFiveStatements())
+            new Migration(5, versionFiveStatements()),
+            new Migration(6, versionSixStatements())
         );
     }
 
@@ -624,6 +625,47 @@ public final class MySqlSchemaManager {
         );
     }
 
+    /**
+     * Source convergence: the replacement ledger written before chunks are deleted, plus the audit
+     * of every assertion retracted because its source chunks were replaced. Tables are declared
+     * inline with their indexes so replaying this migration on an upgraded schema is a no-op.
+     */
+    private List<String> versionSixStatements() {
+        return List.of(
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(191) NOT NULL,
+                    operation_id VARCHAR(191) NOT NULL,
+                    document_id VARCHAR(191) NOT NULL,
+                    replaced_chunk_ids_json JSON NOT NULL,
+                    status VARCHAR(32) NOT NULL,
+                    reason VARCHAR(128) NULL,
+                    actor VARCHAR(191) NULL,
+                    task_id VARCHAR(191) NULL,
+                    registered_at_ms BIGINT NOT NULL,
+                    completed_at_ms BIGINT NULL,
+                    failure_reason TEXT NULL,
+                    PRIMARY KEY (workspace_id, operation_id),
+                    KEY idx_source_replacement_document (workspace_id, document_id, status)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("relation_source_replacement")),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(191) NOT NULL,
+                    assertion_id VARCHAR(64) NOT NULL,
+                    retracted_at_ms BIGINT NOT NULL,
+                    reason VARCHAR(128) NOT NULL,
+                    actor VARCHAR(191) NULL,
+                    task_id VARCHAR(191) NULL,
+                    operation_id VARCHAR(191) NULL,
+                    recorded_at_ms BIGINT NOT NULL,
+                    PRIMARY KEY (workspace_id, assertion_id),
+                    KEY idx_retraction_operation (workspace_id, operation_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """.formatted(config.qualifiedTableName("relation_assertion_retraction"))
+        );
+    }
+
     private void ensureSchemaVersionTable(Statement statement) throws SQLException {
         statement.execute(
             """
@@ -697,6 +739,8 @@ public final class MySqlSchemaManager {
             "assertion_cardinality_guard",
             "relation_assertion_participant",
             "relation_assertion_evidence",
+            "relation_assertion_retraction",
+            "relation_source_replacement",
             "entity_alias_map",
             "alias_version",
             "document_validity",

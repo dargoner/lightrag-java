@@ -22,6 +22,7 @@ import io.github.lightrag.temporal.DocumentValidityStore;
 import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.SourceReplacementStore;
 import io.github.lightrag.temporal.TemporalGraphView;
 import io.github.lightrag.temporal.projection.DefaultTemporalGraphView;
 import javax.sql.DataSource;
@@ -54,6 +55,7 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
     private final DocumentGraphSnapshotStore documentGraphSnapshotStore;
     private final DocumentGraphJournalStore documentGraphJournalStore;
     private final RelationAssertionStore relationAssertionStore;
+    private final PostgresSourceReplacementStore sourceReplacementStore;
     private final DocumentValidityStore documentValidityStore;
     private final RelationProjectionOutbox relationProjectionOutbox;
     private final RelationProjectionStore relationProjectionStore;
@@ -170,6 +172,7 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
             trackedDocumentGraphIds
         );
         this.relationAssertionStore = new PostgresRelationAssertionStore(this.dataSource, this.config);
+        this.sourceReplacementStore = new PostgresSourceReplacementStore(this.dataSource, this.config);
         this.documentValidityStore = new PostgresDocumentValidityStore(this.dataSource, this.config);
         this.relationProjectionOutbox = new PostgresRelationProjectionOutbox(this.dataSource, this.config);
         this.relationProjectionStore = new PostgresRelationProjectionStore(this.dataSource, this.config);
@@ -228,6 +231,11 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
     @Override
     public Optional<RelationAssertionStore> relationAssertionStore() {
         return Optional.of(relationAssertionStore);
+    }
+
+    @Override
+    public Optional<SourceReplacementStore> sourceReplacementStore() {
+        return Optional.of(sourceReplacementStore);
     }
 
     @Override
@@ -402,6 +410,11 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
                         @Override
                         public Optional<RelationAssertionStore> relationAssertionStore() {
                             return Optional.of(new PostgresRelationAssertionStore(connectionAccess, config));
+                        }
+
+                        @Override
+                        public Optional<SourceReplacementStore> sourceReplacementStore() {
+                            return Optional.of(new PostgresSourceReplacementStore(connectionAccess, config));
                         }
 
                         @Override
@@ -895,6 +908,7 @@ public final class PostgresRelationalStorageAdapter implements RelationalStorage
                     """.formatted(config.qualifiedTableName("chunk_graph_journals"))
             ));
             statements.addAll(PostgresSchemaManager.temporalStatements(config));
+            statements.addAll(PostgresSchemaManager.replacementStatements(config));
             return List.copyOf(statements);
         }
 

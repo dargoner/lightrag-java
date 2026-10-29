@@ -117,7 +117,8 @@ public final class PostgresSchemaManager {
             new Migration(6, versionSixStatements()),
             new Migration(7, versionSevenStatements()),
             new Migration(8, versionEightStatements()),
-            new Migration(9, versionNineStatements())
+            new Migration(9, versionNineStatements()),
+            new Migration(10, replacementStatements(config))
         );
     }
 
@@ -741,6 +742,52 @@ public final class PostgresSchemaManager {
         );
     }
 
+    /**
+     * Source replacement ledger and retraction audit shared by every PostgreSQL bootstrap path
+     * (versioned migrations and the family provider's embedded bootstrap). All statements are
+     * replay-safe.
+     */
+    static List<String> replacementStatements(PostgresStorageConfig config) {
+        return List.of(
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id TEXT NOT NULL,
+                    operation_id VARCHAR(191) NOT NULL,
+                    document_id VARCHAR(128) NOT NULL,
+                    replaced_chunk_ids_json JSONB NOT NULL,
+                    status VARCHAR(32) NOT NULL,
+                    reason VARCHAR(128),
+                    actor VARCHAR(191),
+                    task_id VARCHAR(191),
+                    registered_at_ms BIGINT NOT NULL,
+                    completed_at_ms BIGINT,
+                    failure_reason TEXT,
+                    PRIMARY KEY (workspace_id, operation_id),
+                    CONSTRAINT ck_source_replacement_status CHECK (
+                        status IN ('REGISTERED', 'APPLIED', 'FAILED')
+                    )
+                )
+                """.formatted(config.qualifiedTableName("relation_source_replacement")),
+            indexSql(config, "relation_source_replacement", "document",
+                "workspace_id, document_id, status"),
+            """
+                CREATE TABLE IF NOT EXISTS %s (
+                    workspace_id VARCHAR(128) NOT NULL,
+                    assertion_id VARCHAR(64) NOT NULL,
+                    retracted_at_ms BIGINT NOT NULL,
+                    reason VARCHAR(128) NOT NULL,
+                    actor VARCHAR(191),
+                    task_id VARCHAR(191),
+                    operation_id VARCHAR(191),
+                    recorded_at_ms BIGINT NOT NULL,
+                    PRIMARY KEY (workspace_id, assertion_id)
+                )
+                """.formatted(config.qualifiedTableName("relation_assertion_retraction")),
+            indexSql(config, "relation_assertion_retraction", "operation",
+                "workspace_id, operation_id")
+        );
+    }
+
     private static String indexSql(
         PostgresStorageConfig config,
         String baseTableName,
@@ -949,7 +996,9 @@ public final class PostgresSchemaManager {
             "document_provision_validity",
             "relation_projection_outbox",
             "relation_edge_projection",
-            "relation_projection_quarantine_revision"
+            "relation_projection_quarantine_revision",
+            "relation_source_replacement",
+            "relation_assertion_retraction"
         )) {
             if (!columnExists(connection, tableName, "workspace_id")) {
                 throw new IllegalStateException("PostgreSQL shared workspace table is missing workspace_id: " + tableName);

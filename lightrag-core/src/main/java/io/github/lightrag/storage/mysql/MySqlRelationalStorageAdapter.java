@@ -20,6 +20,7 @@ import io.github.lightrag.temporal.DocumentValidityStore;
 import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.SourceReplacementStore;
 import io.github.lightrag.temporal.TemporalGraphView;
 import io.github.lightrag.temporal.projection.DefaultTemporalGraphView;
 import javax.sql.DataSource;
@@ -51,6 +52,7 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
     private final DocumentGraphSnapshotStore documentGraphSnapshotStore;
     private final DocumentGraphJournalStore documentGraphJournalStore;
     private final RelationAssertionStore relationAssertionStore;
+    private final SourceReplacementStore sourceReplacementStore;
     private final DocumentValidityStore documentValidityStore;
     private final RelationProjectionOutbox relationProjectionOutbox;
     private final RelationProjectionStore relationProjectionStore;
@@ -116,6 +118,7 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
             trackedDocumentGraphIds
         );
         this.relationAssertionStore = new MySqlRelationAssertionStore(this.dataSource, this.config);
+        this.sourceReplacementStore = new MySqlSourceReplacementStore(this.dataSource, this.config);
         this.documentValidityStore = new MySqlDocumentValidityStore(this.dataSource, this.config);
         this.relationProjectionOutbox = new MySqlRelationProjectionOutbox(this.dataSource, this.config);
         this.relationProjectionStore = new MySqlRelationProjectionStore(this.dataSource, this.config);
@@ -174,6 +177,11 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
     @Override
     public Optional<RelationAssertionStore> relationAssertionStore() {
         return Optional.of(relationAssertionStore);
+    }
+
+    @Override
+    public Optional<SourceReplacementStore> sourceReplacementStore() {
+        return Optional.of(sourceReplacementStore);
     }
 
     @Override
@@ -335,6 +343,11 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
                 @Override
                 public Optional<RelationAssertionStore> relationAssertionStore() {
                     return Optional.of(new MySqlRelationAssertionStore(connectionAccess, config));
+                }
+
+                @Override
+                public Optional<SourceReplacementStore> sourceReplacementStore() {
+                    return Optional.of(new MySqlSourceReplacementStore(connectionAccess, config));
                 }
 
                 @Override

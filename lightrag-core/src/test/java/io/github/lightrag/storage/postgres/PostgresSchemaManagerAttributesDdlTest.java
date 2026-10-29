@@ -87,6 +87,25 @@ class PostgresSchemaManagerAttributesDdlTest {
     }
 
     @Test
+    void replacementLedgerStatementsDeclareChunkSetStatusAndRetractionAudit() {
+        var statements = PostgresSchemaManager.replacementStatements(CONFIG);
+
+        assertThat(statements).anySatisfy(sql -> assertThat(sql)
+            .contains("CREATE TABLE IF NOT EXISTS \"rag\".\"lr_relation_source_replacement\"")
+            .contains("replaced_chunk_ids_json JSONB NOT NULL")
+            .contains("PRIMARY KEY (workspace_id, operation_id)"));
+        assertThat(statements).anySatisfy(sql -> assertThat(sql)
+            .contains("CREATE TABLE IF NOT EXISTS \"rag\".\"lr_relation_assertion_retraction\"")
+            .contains("PRIMARY KEY (workspace_id, assertion_id)"));
+        assertThat(statements).anySatisfy(sql -> assertThat(sql)
+            .contains("ON \"rag\".\"lr_relation_source_replacement\"")
+            .contains("(workspace_id, document_id, status)"));
+        assertThat(PostgresSchemaManager.replacementStatements(CONFIG))
+            .as("the migration must be replayable without schema state")
+            .isEqualTo(statements);
+    }
+
+    @Test
     void freshEntityAndRelationTablesDeclareTheAttributesColumn() throws Exception {
         var manager = new PostgresSchemaManager(new UnusedDataSource(), CONFIG);
         var versionThree = PostgresSchemaManager.class.getDeclaredMethod("versionThreeStatements");

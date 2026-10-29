@@ -4,6 +4,7 @@ import io.github.lightrag.temporal.DocumentValidityStore;
 import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.SourceReplacementStore;
 import io.github.lightrag.temporal.TemporalDiagnostics;
 import io.github.lightrag.temporal.TemporalGraphView;
 import io.github.lightrag.temporal.TemporalStateStore;
@@ -93,6 +94,18 @@ public interface StorageProvider {
         throw new TemporalValidationException(
             TemporalDiagnostics.TEMPORAL_UNSUPPORTED,
             "relationProjectionStore is not supported by this provider"
+        );
+    }
+
+    /**
+     * Ledger of source replacements used to converge assertions of chunks removed by a
+     * re-extraction. Providers without it cannot retract replaced sources and must fail loudly
+     * instead of silently keeping stale facts active.
+     */
+    default SourceReplacementStore sourceReplacementStore() {
+        throw new TemporalValidationException(
+            TemporalDiagnostics.TEMPORAL_UNSUPPORTED,
+            "sourceReplacementStore is not supported by this provider"
         );
     }
 

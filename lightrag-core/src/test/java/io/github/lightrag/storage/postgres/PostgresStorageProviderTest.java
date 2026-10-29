@@ -112,7 +112,9 @@ class PostgresStorageProviderTest {
                     "lightrag_document_provision_validity",
                     "lightrag_relation_projection_outbox",
                     "lightrag_relation_edge_projection",
-                    "lightrag_relation_projection_quarantine_revision"
+                    "lightrag_relation_projection_quarantine_revision",
+                    "lightrag_relation_source_replacement",
+                    "lightrag_relation_assertion_retraction"
                 );
                 assertThat(columnNames(connection, config, "documents")).contains("workspace_id");
                 assertThat(columnNames(connection, config, "chunks")).contains("workspace_id", "document_id");

@@ -36,6 +36,7 @@ import io.github.lightrag.temporal.DocumentValidityStore;
 import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.SourceReplacementStore;
 import io.github.lightrag.temporal.TemporalGraphView;
 
 import javax.sql.DataSource;
@@ -432,6 +433,11 @@ public final class PostgresMilvusNeo4jStorageProvider implements AtomicStoragePr
     @Override
     public RelationAssertionStore relationAssertionStore() {
         return coordinator.relationAssertionStore();
+    }
+
+    @Override
+    public SourceReplacementStore sourceReplacementStore() {
+        return coordinator.sourceReplacementStore();
     }
 
     @Override

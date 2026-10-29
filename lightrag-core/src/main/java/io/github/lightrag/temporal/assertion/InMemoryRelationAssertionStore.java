@@ -45,6 +45,8 @@ public final class InMemoryRelationAssertionStore implements RelationAssertionSt
     private final Map<String, TreeMap<String, RelationAssertion>> assertionsByWorkspace = new HashMap<>();
     private final Map<String, Map<String, String>> idempotencyByWorkspace = new HashMap<>();
     private final Map<String, Map<String, SupersedeLink>> linksByWorkspace = new HashMap<>();
+    private final Map<String, Map<String, io.github.lightrag.temporal.AssertionRetraction>> retractionsByWorkspace =
+        new HashMap<>();
 
     @Override
     public RelationAssertion append(RelationAssertion assertion) {
@@ -269,6 +271,9 @@ public final class InMemoryRelationAssertionStore implements RelationAssertionSt
             assertionsByWorkspace.put(workspaceId, workspace);
             idempotencyByWorkspace.put(workspaceId, idempotency);
             linksByWorkspace.remove(workspaceId);
+            // The audit describes the retractions of the replaced history; keeping it would let the
+            // store claim a retraction the restored state does not carry.
+            retractionsByWorkspace.remove(workspaceId);
         } finally {
             lock.unlock();
         }
@@ -401,7 +406,18 @@ public final class InMemoryRelationAssertionStore implements RelationAssertionSt
 
     @Override
     public void markRetracted(String workspaceId, String assertionId, Instant at, String reason) {
+        markRetracted(workspaceId, assertionId, at, io.github.lightrag.temporal.RetractionAudit.manual(reason));
+    }
+
+    @Override
+    public void markRetracted(
+        String workspaceId,
+        String assertionId,
+        Instant at,
+        io.github.lightrag.temporal.RetractionAudit audit
+    ) {
         Objects.requireNonNull(at, "at");
+        var effective = Objects.requireNonNull(audit, "audit");
         lock.lock();
         try {
             TreeMap<String, RelationAssertion> workspace = assertionsByWorkspace.get(workspaceId);
@@ -413,7 +429,7 @@ public final class InMemoryRelationAssertionStore implements RelationAssertionSt
                 );
             }
             if (current.status() != AssertionStatus.ACTIVE) {
-                // First terminal state wins; the reason is audit-only in this reference store.
+                // First terminal state wins; the rejected call must not add an audit row.
                 return;
             }
             RelationAssertion retracted = current.toBuilder()
@@ -422,6 +438,27 @@ public final class InMemoryRelationAssertionStore implements RelationAssertionSt
                 .endReason(EndReason.RETRACTION)
                 .build();
             workspace.put(assertionId, retracted);
+            retractionsByWorkspace
+                .computeIfAbsent(workspaceId, ignored -> new HashMap<>())
+                .put(assertionId, new io.github.lightrag.temporal.AssertionRetraction(
+                    workspaceId, assertionId, at, effective
+                ));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public java.util.Optional<io.github.lightrag.temporal.AssertionRetraction> findRetraction(
+        String workspaceId,
+        String assertionId
+    ) {
+        lock.lock();
+        try {
+            var workspace = retractionsByWorkspace.get(workspaceId);
+            return workspace == null
+                ? java.util.Optional.empty()
+                : java.util.Optional.ofNullable(workspace.get(assertionId));
         } finally {
             lock.unlock();
         }

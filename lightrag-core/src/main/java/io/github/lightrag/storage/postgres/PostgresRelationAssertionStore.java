@@ -5,6 +5,7 @@ import io.github.lightrag.temporal.AssertionEvidence;
 import io.github.lightrag.temporal.AssertionPage;
 import io.github.lightrag.temporal.AssertionParticipant;
 import io.github.lightrag.temporal.AssertionQuery;
+import io.github.lightrag.temporal.AssertionRetraction;
 import io.github.lightrag.temporal.AssertionStatus;
 import io.github.lightrag.temporal.Direction;
 import io.github.lightrag.temporal.Directionality;
@@ -14,6 +15,7 @@ import io.github.lightrag.temporal.FactIdentity;
 import io.github.lightrag.temporal.ProjectionState;
 import io.github.lightrag.temporal.RelationAssertion;
 import io.github.lightrag.temporal.RelationAssertionStore;
+import io.github.lightrag.temporal.RetractionAudit;
 import io.github.lightrag.temporal.TemporalDiagnostics;
 import io.github.lightrag.temporal.TemporalValidationException;
 import io.github.lightrag.temporal.TimeInterval;
@@ -31,6 +33,8 @@ import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -40,11 +44,13 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * MySQL assertion layer. Implements the same transaction visibility contract as
+ * PostgreSQL assertion layer. Implements the same transaction visibility contract as
  * {@code InMemoryRelationAssertionStore}: {@code recordedAt <= k && (supersededAt is null ||
  * supersededAt > k) && (retractedAt is null || retractedAt > k)} with {@code k = knownAsOf ?? now}.
  */
 public final class PostgresRelationAssertionStore implements RelationAssertionStore, AssertionLinkStore {
+
+    private static final int CHUNK_QUERY_BATCH_SIZE = 500;
 
     private static final String COLUMNS =
         "assertion_id, fact_id, version_no, idempotency_key, ontology_version, contract_hash, "
@@ -67,6 +73,7 @@ public final class PostgresRelationAssertionStore implements RelationAssertionSt
     private final String participantTable;
     private final String evidenceTable;
     private final String linkTable;
+    private final String retractionTable;
 
     public PostgresRelationAssertionStore(DataSource dataSource, PostgresStorageConfig config) {
         this(JdbcConnectionAccess.forDataSource(dataSource), config);
@@ -79,6 +86,7 @@ public final class PostgresRelationAssertionStore implements RelationAssertionSt
         this.participantTable = storageConfig.qualifiedTableName("relation_assertion_participant");
         this.evidenceTable = storageConfig.qualifiedTableName("relation_assertion_evidence");
         this.linkTable = storageConfig.qualifiedTableName("assertion_supersede_link");
+        this.retractionTable = storageConfig.qualifiedTableName("relation_assertion_retraction");
     }
 
     @Override
@@ -280,7 +288,13 @@ public final class PostgresRelationAssertionStore implements RelationAssertionSt
 
     @Override
     public void markRetracted(String workspaceId, String assertionId, Instant at, String reason) {
+        markRetracted(workspaceId, assertionId, at, RetractionAudit.manual(reason));
+    }
+
+    @Override
+    public void markRetracted(String workspaceId, String assertionId, Instant at, RetractionAudit audit) {
         Objects.requireNonNull(at, "at");
+        var effective = Objects.requireNonNull(audit, "audit");
         connectionAccess.withConnection(connection -> inTransaction(connection, () -> {
             RelationAssertion current = findRaw(connection, workspaceId, assertionId);
             if (current == null) {
@@ -290,7 +304,7 @@ public final class PostgresRelationAssertionStore implements RelationAssertionSt
                 );
             }
             if (current.status() != AssertionStatus.ACTIVE) {
-                // First terminal state wins.
+                // First terminal state wins; a rejected retraction must not add an audit row.
                 return null;
             }
             try (PreparedStatement statement = connection.prepareStatement(
@@ -307,8 +321,80 @@ public final class PostgresRelationAssertionStore implements RelationAssertionSt
                 statement.setString(3, assertionId);
                 statement.executeUpdate();
             }
+            insertRetraction(connection, new AssertionRetraction(workspaceId, assertionId, at, effective));
             return null;
         }));
+    }
+
+    @Override
+    public void recordRetraction(AssertionRetraction retraction) {
+        var record = Objects.requireNonNull(retraction, "retraction");
+        connectionAccess.withConnection(connection -> {
+            insertRetraction(connection, record);
+            return null;
+        });
+    }
+
+    @Override
+    public Optional<AssertionRetraction> findRetraction(String workspaceId, String assertionId) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(assertionId, "assertionId");
+        return connectionAccess.withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                """
+                SELECT workspace_id, assertion_id, retracted_at_ms, reason, actor, task_id, operation_id
+                FROM %s
+                WHERE workspace_id = ?
+                  AND assertion_id = ?
+                """.formatted(retractionTable)
+            )) {
+                statement.setString(1, workspaceId);
+                statement.setString(2, assertionId);
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    if (!resultSet.next()) {
+                        return Optional.empty();
+                    }
+                    return Optional.of(readRetraction(resultSet));
+                }
+            }
+        });
+    }
+
+    @Override
+    public List<RelationAssertion> findBySourceChunks(String workspaceId, Collection<String> chunkIds) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        List<String> wanted = distinctIds(chunkIds == null ? List.of() : new ArrayList<>(chunkIds));
+        if (wanted.isEmpty()) {
+            return List.of();
+        }
+        return connectionAccess.withConnection(connection -> {
+            Map<String, RelationAssertion> matches = new LinkedHashMap<>();
+            for (int start = 0; start < wanted.size(); start += CHUNK_QUERY_BATCH_SIZE) {
+                List<String> batch = wanted.subList(
+                    start, Math.min(start + CHUNK_QUERY_BATCH_SIZE, wanted.size())
+                );
+                var sql = new Sql(workspaceId);
+                sql.and("workspace_id = ?", workspaceId);
+                String placeholders = placeholders(batch.size());
+                sql.and(
+                    """
+                    (source_chunk_id IN (%s)
+                        OR EXISTS (SELECT 1 FROM %s e
+                                   WHERE e.workspace_id = a.workspace_id
+                                     AND e.assertion_id = a.assertion_id
+                                     AND e.chunk_id IN (%s)))
+                    """.formatted(placeholders, evidenceTable, placeholders),
+                    batchParameters(batch)
+                );
+                for (RelationAssertion assertion : read(connection, sql, assertionTable, 0)) {
+                    matches.putIfAbsent(assertion.assertionId(), assertion);
+                }
+            }
+            List<RelationAssertion> result = new ArrayList<>(matches.values());
+            result.sort(Comparator.comparing(RelationAssertion::recordedAt)
+                .thenComparing(RelationAssertion::assertionId));
+            return List.copyOf(result);
+        });
     }
 
     @Override
@@ -400,7 +486,10 @@ public final class PostgresRelationAssertionStore implements RelationAssertionSt
         Objects.requireNonNull(workspaceId, "workspaceId");
         Objects.requireNonNull(assertions, "assertions");
         connectionAccess.withConnection(connection -> inTransaction(connection, () -> {
-            for (String table : List.of(evidenceTable, participantTable, linkTable, assertionTable)) {
+            // The retraction audit describes assertion history that the restore replaces.
+            for (String table : List.of(
+                retractionTable, evidenceTable, participantTable, linkTable, assertionTable
+            )) {
                 try (PreparedStatement statement = connection.prepareStatement(
                     "DELETE FROM " + table + " WHERE workspace_id = ?"
                 )) {
@@ -943,6 +1032,43 @@ public final class PostgresRelationAssertionStore implements RelationAssertionSt
         }
     }
 
+    private void insertRetraction(Connection connection, AssertionRetraction retraction) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+            """
+            INSERT INTO %s (
+                workspace_id, assertion_id, retracted_at_ms, reason, actor, task_id,
+                operation_id, recorded_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (workspace_id, assertion_id) DO NOTHING
+            """.formatted(retractionTable)
+        )) {
+            RetractionAudit audit = retraction.audit();
+            statement.setString(1, retraction.workspaceId());
+            statement.setString(2, retraction.assertionId());
+            PostgresTemporalCodec.setInstant(statement, 3, retraction.retractedAt());
+            statement.setString(4, audit.reason());
+            statement.setString(5, audit.actor());
+            statement.setString(6, audit.taskId());
+            statement.setString(7, audit.operationId());
+            statement.setLong(8, Instant.now().toEpochMilli());
+            statement.executeUpdate();
+        }
+    }
+
+    private static AssertionRetraction readRetraction(ResultSet resultSet) throws SQLException {
+        return new AssertionRetraction(
+            resultSet.getString("workspace_id"),
+            resultSet.getString("assertion_id"),
+            PostgresTemporalCodec.instant(resultSet, "retracted_at_ms"),
+            new RetractionAudit(
+                resultSet.getString("reason"),
+                resultSet.getString("actor"),
+                resultSet.getString("task_id"),
+                resultSet.getString("operation_id")
+            )
+        );
+    }
+
     private void applySupersede(Connection connection, String workspaceId, String assertionId, Instant at)
         throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
@@ -1081,6 +1207,16 @@ public final class PostgresRelationAssertionStore implements RelationAssertionSt
 
     private static String placeholders(int count) {
         return String.join(", ", java.util.Collections.nCopies(count, "?"));
+    }
+
+    /** Binds each chunk id twice: once for the direct source and once for the evidence sub-query. */
+    private static Object[] batchParameters(List<String> chunkIds) {
+        Object[] parameters = new Object[chunkIds.size() * 2];
+        for (int index = 0; index < chunkIds.size(); index++) {
+            parameters[index] = chunkIds.get(index);
+            parameters[index + chunkIds.size()] = chunkIds.get(index);
+        }
+        return parameters;
     }
 
     private static CursorKey decodeCursor(AssertionCursor cursor) {
