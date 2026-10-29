@@ -8,6 +8,7 @@ import io.github.lightrag.ontology.OntologyRelationContract;
 import io.github.lightrag.ontology.OntologyRelationType;
 import io.github.lightrag.storage.AtomicStorageProvider;
 import io.github.lightrag.temporal.AssertionEvidence;
+import io.github.lightrag.temporal.AssertionStatus;
 import io.github.lightrag.temporal.DocumentValidity;
 import io.github.lightrag.temporal.DocumentValidityPolicy;
 import io.github.lightrag.temporal.DocumentValiditySnapshot;
@@ -17,6 +18,9 @@ import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationEdgeProjection;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.RetractionAudit;
+import io.github.lightrag.temporal.SourceReplacement;
+import io.github.lightrag.temporal.SourceReplacementStore;
 import io.github.lightrag.temporal.SourceTextProof;
 import io.github.lightrag.temporal.TemporalDiagnostics;
 import io.github.lightrag.temporal.TemporalValidationException;
@@ -130,21 +134,47 @@ final class AssertionIngestWriter {
         GraphAssembler.Graph graph,
         List<GraphAssembler.ChunkExtraction> extractions
     ) {
-        if (documentId == null || documentId.isBlank() || extractions == null || extractions.isEmpty()) {
+        write(documentId, graph, extractions, true);
+    }
+
+    /**
+     * Writes assertions of a single chunk. A chunk-level resume or repair re-materializes one chunk
+     * that still exists, so it must never converge a pending source replacement.
+     */
+    void writeChunk(
+        String documentId,
+        GraphAssembler.Graph graph,
+        List<GraphAssembler.ChunkExtraction> extractions
+    ) {
+        write(documentId, graph, extractions, false);
+    }
+
+    private void write(
+        String documentId,
+        GraphAssembler.Graph graph,
+        List<GraphAssembler.ChunkExtraction> extractions,
+        boolean convergeReplacements
+    ) {
+        if (documentId == null || documentId.isBlank()) {
             return;
         }
+        List<GraphAssembler.ChunkExtraction> chunks = extractions == null ? List.of() : extractions;
         Instant now = Instant.now();
         DocumentValiditySnapshot documentValidity = documentValidity(documentId, now);
         Map<String, String> entityTypes = entityTypes(graph);
         RelationAssertionStore assertionStore = storageProvider.relationAssertionStore();
         Set<String> edgeIds = new LinkedHashSet<>();
+        // Identity keys this write actually keeps alive (newly appended or idempotently reused).
+        // A replaced chunk whose new text still yields the same fact maps to the same key, and that
+        // assertion must not be retracted: the fact is still supported by the current materialization.
+        Set<String> retainedKeys = new LinkedHashSet<>();
         int assertionCount = 0;
         int rejected = 0;
         Set<ExtractedRelation> unsupportedDates = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         RuntimeException firstFailure = null;
         TemporalValidationException sourceTextInconsistency = null;
         int proofRepairs = 0;
-        for (GraphAssembler.ChunkExtraction chunk : extractions) {
+        for (GraphAssembler.ChunkExtraction chunk : chunks) {
             var evidenceByRelation = dateValidator.locate(chunk.sourceText(), chunk.extraction().relations());
             String chunkSourceHash = SourceTextProof.sha256(chunk.sourceText());
             for (ExtractedRelation relation : chunk.extraction().relations()) {
@@ -180,6 +210,7 @@ final class AssertionIngestWriter {
                             continue;
                         }
                         RelationAssertion stored = assertionStore.append(assertion);
+                        retainedKeys.add(stored.idempotencyKey());
                         if (stored.projectedEdgeId() == null) {
                             rejected++;
                             continue;
@@ -223,17 +254,27 @@ final class AssertionIngestWriter {
                 }
             }
         }
-        int projectionCount = project(assertionStore, edgeIds, now, documentId);
+        List<SourceReplacement> pendingReplacements = convergeReplacements
+            ? pendingReplacements(documentId)
+            : List.of();
+        Set<String> retractionEdges = retractReplacedSources(
+            pendingReplacements, assertionStore, retainedKeys, now
+        );
+        edgeIds.addAll(retractionEdges);
+        ProjectionOutcome outcome = project(assertionStore, edgeIds, retractionEdges, now, documentId);
         log.info(
             "temporal_assertion_event=ingested workspaceId={} documentId={} assertions={}"
-                + " projections={} rejected={} fact_date_unsupported={} source_proof_repairs={}",
+                + " projections={} rejected={} fact_date_unsupported={} source_proof_repairs={}"
+                + " replacements={} retraction_edges={}",
             workspaceId,
             documentId,
             assertionCount,
-            projectionCount,
+            outcome.projected(),
             rejected,
             unsupportedDates.size(),
-            proofRepairs
+            proofRepairs,
+            pendingReplacements.size(),
+            retractionEdges.size()
         );
         if (firstFailure != null) {
             log.warn(
@@ -243,8 +284,119 @@ final class AssertionIngestWriter {
                 firstFailure
             );
         }
+        if (!pendingReplacements.isEmpty()) {
+            // The retraction is only complete once every affected edge reflects it. Keeping the
+            // operation REGISTERED makes the next attempt redo the same idempotent work, while
+            // marking it applied after a failed projection would leave the old source active in
+            // the read model forever.
+            requireRetractionProjections(retractionEdges, outcome);
+            markReplacementsApplied(pendingReplacements, now);
+        }
         if (sourceTextInconsistency != null) {
             throw sourceTextInconsistency;
+        }
+    }
+
+    private List<SourceReplacement> pendingReplacements(String documentId) {
+        SourceReplacementStore store = replacementStore();
+        if (store == null) {
+            return List.of();
+        }
+        return store.findPending(workspaceId, documentId);
+    }
+
+    /**
+     * Returns the edge ids whose projection must be rebuilt because an assertion was retracted.
+     *
+     * <p>Only {@code ACTIVE} assertions are retracted, and only when this write did not keep their
+     * identity alive. Every assertion ever sourced from the replaced chunks contributes its edge,
+     * including already terminated ones: a retried operation has no active candidates left but the
+     * projection may still hold the stale payload.</p>
+     */
+    private Set<String> retractReplacedSources(
+        List<SourceReplacement> pending,
+        RelationAssertionStore assertionStore,
+        Set<String> retainedKeys,
+        Instant now
+    ) {
+        if (pending.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> affectedEdges = new LinkedHashSet<>();
+        for (SourceReplacement replacement : pending) {
+            if (replacement.replacedChunkIds().isEmpty()) {
+                continue;
+            }
+            for (RelationAssertion assertion : assertionStore.findBySourceChunks(
+                workspaceId, replacement.replacedChunkIds()
+            )) {
+                String edgeId = projectedEdgeId(assertion);
+                if (edgeId == null) {
+                    continue;
+                }
+                affectedEdges.add(edgeId);
+                if (assertion.status() != AssertionStatus.ACTIVE
+                    || retainedKeys.contains(assertion.idempotencyKey())) {
+                    continue;
+                }
+                assertionStore.markRetracted(
+                    workspaceId,
+                    assertion.assertionId(),
+                    now,
+                    RetractionAudit.sourceReplaced(replacement)
+                );
+            }
+        }
+        return affectedEdges;
+    }
+
+    private void requireRetractionProjections(Set<String> retractionEdges, ProjectionOutcome outcome) {
+        List<String> failed = retractionEdges.stream()
+            .filter(outcome.failures()::containsKey)
+            .toList();
+        if (failed.isEmpty()) {
+            return;
+        }
+        TemporalValidationException failure = new TemporalValidationException(
+            TemporalDiagnostics.TEMPORAL_PROJECTION_FAILED,
+            "retracted source is not reflected in the projection of " + failed
+        );
+        for (String edgeId : failed) {
+            failure.addSuppressed(outcome.failures().get(edgeId));
+        }
+        throw failure;
+    }
+
+    private void markReplacementsApplied(List<SourceReplacement> pending, Instant now) {
+        SourceReplacementStore store = replacementStore();
+        if (store == null) {
+            return;
+        }
+        for (SourceReplacement replacement : pending) {
+            if (!store.markApplied(workspaceId, replacement.operationId(), now)) {
+                log.info(
+                    "temporal_assertion_event=replacement_not_applied workspaceId={} operationId={}"
+                        + " documentId={}",
+                    workspaceId,
+                    replacement.operationId(),
+                    replacement.documentId()
+                );
+            }
+        }
+    }
+
+    /**
+     * Returns {@code null} when the provider has no replacement ledger; the writer then behaves as
+     * before instead of failing every ingest.
+     */
+    private SourceReplacementStore replacementStore() {
+        try {
+            return storageProvider.sourceReplacementStore();
+        } catch (TemporalValidationException exception) {
+            if (TemporalDiagnostics.TEMPORAL_UNSUPPORTED.equals(exception.code())) {
+                return null;
+            }
+            throw exception;
         }
     }
 
@@ -345,27 +497,49 @@ final class AssertionIngestWriter {
         return assertion.toBuilder().projectedEdgeId(edgeId).build();
     }
 
-    private int project(
+    private ProjectionOutcome project(
         RelationAssertionStore assertionStore,
         Set<String> edgeIds,
+        Set<String> tombstoneEdges,
         Instant now,
         String documentId
     ) {
         if (edgeIds.isEmpty()) {
-            return 0;
+            return new ProjectionOutcome(0, Map.of());
         }
         RelationProjectionStore projectionStore = storageProvider.relationProjectionStore();
         RelationProjectionOutbox outbox = storageProvider.relationProjectionOutbox();
         EdgeProjector projector =
             new EdgeProjector(workspaceId, assertionStore, projectionStore, outbox);
         int projected = 0;
+        Map<String, RuntimeException> failures = new LinkedHashMap<>();
         for (String edgeId : edgeIds) {
             try {
                 Optional<RelationEdgeProjection> projection = projector.rebuild(edgeId, now);
-                if (projection.isPresent() && projectionStore.saveIfNewer(projection.get()).accepted()) {
-                    projected++;
+                if (projection.isPresent()) {
+                    if (projectionStore.saveIfNewer(projection.get()).accepted()) {
+                        projected++;
+                    }
+                    continue;
+                }
+                if (tombstoneEdges.contains(edgeId)) {
+                    // No active assertion is left on this edge. Rewriting the read model means
+                    // fencing the stored key, not deleting by edge alone: the watermark must stay
+                    // the stored one and the version must advance past it.
+                    RelationProjectionStore.StoredKey stored =
+                        projectionStore.storedKey(workspaceId, edgeId).orElse(null);
+                    if (stored != null) {
+                        projectionStore.delete(
+                            workspaceId,
+                            edgeId,
+                            stored.sourceWatermark(),
+                            stored.projectionVersion() + 1,
+                            now
+                        );
+                    }
                 }
             } catch (RuntimeException failure) {
+                failures.put(edgeId, failure);
                 log.warn(
                     "temporal_assertion_event=projection_failure workspaceId={} documentId={}"
                         + " edgeId={}",
@@ -376,7 +550,26 @@ final class AssertionIngestWriter {
                 );
             }
         }
-        return projected;
+        return new ProjectionOutcome(projected, Map.copyOf(failures));
+    }
+
+    private record ProjectionOutcome(int projected, Map<String, RuntimeException> failures) {
+    }
+
+    private String projectedEdgeId(RelationAssertion assertion) {
+        if (assertion.projectedEdgeId() != null && !assertion.projectedEdgeId().isBlank()) {
+            return assertion.projectedEdgeId();
+        }
+        if (assertion.subject() == null || assertion.object() == null) {
+            return null;
+        }
+        return FactIdentity.edgeId(
+            workspaceId,
+            assertion.relationType(),
+            assertion.directionality(),
+            assertion.subject().entityId(),
+            assertion.object().entityId()
+        );
     }
 
     private DocumentValiditySnapshot documentValidity(String documentId, Instant now) {

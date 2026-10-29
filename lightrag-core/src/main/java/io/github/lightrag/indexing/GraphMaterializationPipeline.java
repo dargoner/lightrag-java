@@ -949,7 +949,7 @@ public final class GraphMaterializationPipeline {
             return null;
         });
         if (assertionIngestWriter != null) {
-            assertionIngestWriter.write(
+            assertionIngestWriter.writeChunk(
                 state.documentId(),
                 chunkGraph,
                 toChunkExtractions(
