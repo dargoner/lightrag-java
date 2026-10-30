@@ -54,6 +54,33 @@ class TemporalAssertionValidatorTest {
     }
 
     @Test
+    void narrowsBroadExplicitSpanBeforeCheckingAdjacentFactOverlap() {
+        String first = "A owns B since 2024-01-02.";
+        String second = "B owns C since 2025-03-04.";
+        String text = first + " " + second;
+        var broad = dated("2024-01-02", "2024-01-02", first,
+            new Span(0, first.length() + 5));
+        var adjacent = new ExtractedRelation("B", "C", "owns", "", 1.0d, Map.of(),
+            "2025-03-04", null, "2025-03-04", null, second, null);
+        var located = validator.locate(text, List.of(broad, adjacent));
+
+        assertThat(located.get(broad).span()).isEqualTo(new Span(0, first.length()));
+        assertThat(located.get(broad).explicit()).isTrue();
+        assertThat(located.get(broad).ambiguous()).isFalse();
+        assertThat(located.get(adjacent).ambiguous()).isFalse();
+        assertThat(validate(broad, located.get(broad)).unsupported()).isFalse();
+        assertThat(validate(adjacent, located.get(adjacent)).unsupported()).isFalse();
+    }
+
+    @Test
+    void rejectsBroadExplicitSpanContainingMultipleOccurrencesOfTheSameQuote() {
+        String fragment = "A owns B since 2024-01-02.";
+        String text = fragment + " " + fragment;
+        var relation = dated("2024-01-02", "2024-01-02", fragment, new Span(0, text.length()));
+        assertThat(validator.locate(text, List.of(relation))).isEmpty();
+    }
+
+    @Test
     void overlappingFragmentsLoseDatesOnBothRelations() {
         String text = "A owns B since 2024-01-02; B owns C.";
         var first = dated("2024-01-02", "2024-01-02", text, null);

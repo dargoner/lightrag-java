@@ -28,7 +28,18 @@ final class TemporalAssertionValidator {
             String quote = relation.evidenceQuote();
             Span span = relation.sourceSpan();
             boolean explicit = span != null && span.matches(text, quote);
-            if (!explicit) {
+            if (explicit) {
+                String bounded = text.substring(span.start(), span.end());
+                int relative = bounded.indexOf(quote);
+                if (bounded.indexOf(quote, relative + 1) >= 0) {
+                    // A broad span containing repeated quotes does not identify one occurrence.
+                    continue;
+                }
+                // Model offsets may include context from the neighboring fact. The exact,
+                // uniquely located quote is the proof boundary used for overlap and dates.
+                int start = span.start() + relative;
+                span = new Span(start, start + quote.length());
+            } else {
                 if (text == null || quote == null || quote.isBlank()) {
                     continue;
                 }
