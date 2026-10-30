@@ -33,6 +33,7 @@ import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
 import io.github.lightrag.temporal.SourceReplacementStore;
 import io.github.lightrag.temporal.TemporalGraphView;
+import io.github.lightrag.temporal.TemporalStateStore;
 
 import javax.sql.DataSource;
 import java.util.List;
@@ -258,6 +259,11 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
     @Override
     public RelationProjectionStore relationProjectionStore() {
         return coordinator.relationProjectionStore();
+    }
+
+    @Override
+    public TemporalStateStore temporalStateStore() {
+        return coordinator.temporalStateStore();
     }
 
     @Override

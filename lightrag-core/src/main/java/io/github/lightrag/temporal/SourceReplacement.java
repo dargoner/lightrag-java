@@ -90,6 +90,17 @@ public record SourceReplacement(
     }
 
     /**
+     * Reopens a failed operation for a formal retry of its owning task: identity and the original
+     * replaced chunk set are preserved, the terminal marker is cleared.
+     */
+    public SourceReplacement reopened() {
+        return new SourceReplacement(
+            workspaceId, operationId, documentId, replacedChunkIds, ReplacementStatus.REGISTERED,
+            reason, actor, taskId, registeredAt, null, null
+        );
+    }
+
+    /**
      * Unions {@code chunkIds} into the stored set, keeping identity fields unchanged.
      */
     public SourceReplacement mergeChunkIds(List<String> chunkIds) {

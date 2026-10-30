@@ -8,6 +8,7 @@ import io.github.lightrag.ontology.OntologyRelationContract;
 import io.github.lightrag.ontology.OntologyRelationType;
 import io.github.lightrag.storage.AtomicStorageProvider;
 import io.github.lightrag.temporal.AssertionEvidence;
+import io.github.lightrag.temporal.AssertionRetraction;
 import io.github.lightrag.temporal.AssertionStatus;
 import io.github.lightrag.temporal.DocumentValidity;
 import io.github.lightrag.temporal.DocumentValidityPolicy;
@@ -54,6 +55,8 @@ import java.util.Set;
 final class AssertionIngestWriter {
 
     private static final Logger log = LoggerFactory.getLogger(AssertionIngestWriter.class);
+    private static final String REVIVAL_REVISION_PREFIX = "revive:";
+    private static final int MAX_REVIVAL_GENERATIONS = 8;
 
     private final String workspaceId;
     private final AtomicStorageProvider storageProvider;
@@ -210,6 +213,16 @@ final class AssertionIngestWriter {
                             continue;
                         }
                         RelationAssertion stored = assertionStore.append(assertion);
+                        stored = reviveAutomaticallyRetracted(
+                            assertionStore, stored, assertion, now
+                        );
+                        if (stored.status() != AssertionStatus.ACTIVE) {
+                            // A terminal duplicate (manual retraction or superseded history) is not
+                            // current evidence: keep the history intact and do not claim this write
+                            // proves the fact for the replaced source.
+                            rejected++;
+                            continue;
+                        }
                         retainedKeys.add(stored.idempotencyKey());
                         if (stored.projectedEdgeId() == null) {
                             rejected++;
@@ -257,6 +270,32 @@ final class AssertionIngestWriter {
         List<SourceReplacement> pendingReplacements = convergeReplacements
             ? pendingReplacements(documentId)
             : List.of();
+        if (firstFailure != null || sourceTextInconsistency != null) {
+            // A storage or proof failure means we cannot prove the new materialization replaced the
+            // old sources. Convergence must stay pending so the next attempt can retry the same
+            // idempotent work; retracting now would lose evidence and marking APPLIED would make
+            // the loss permanent.
+            log.warn(
+                "temporal_assertion_event=ingest_failure workspaceId={} documentId={}"
+                    + " replacements={} sourceTextInconsistency={}",
+                workspaceId,
+                documentId,
+                pendingReplacements.size(),
+                sourceTextInconsistency != null
+            );
+            if (firstFailure != null) {
+                if (firstFailure instanceof TemporalValidationException) {
+                    throw firstFailure;
+                }
+                TemporalValidationException wrapped = new TemporalValidationException(
+                    TemporalDiagnostics.TEMPORAL_ASSERTION_INGEST_FAILED,
+                    "assertion ingest failed before source replacement could converge"
+                );
+                wrapped.addSuppressed(firstFailure);
+                throw wrapped;
+            }
+            throw sourceTextInconsistency;
+        }
         Set<String> retractionEdges = retractReplacedSources(
             pendingReplacements, assertionStore, retainedKeys, now
         );
@@ -276,14 +315,6 @@ final class AssertionIngestWriter {
             pendingReplacements.size(),
             retractionEdges.size()
         );
-        if (firstFailure != null) {
-            log.warn(
-                "temporal_assertion_event=ingest_failure workspaceId={} documentId={}",
-                workspaceId,
-                documentId,
-                firstFailure
-            );
-        }
         if (!pendingReplacements.isEmpty()) {
             // The retraction is only complete once every affected edge reflects it. Keeping the
             // operation REGISTERED makes the next attempt redo the same idempotent work, while
@@ -292,9 +323,74 @@ final class AssertionIngestWriter {
             requireRetractionProjections(retractionEdges, outcome);
             markReplacementsApplied(pendingReplacements, now);
         }
-        if (sourceTextInconsistency != null) {
-            throw sourceTextInconsistency;
+    }
+
+    /**
+     * Re-materializes a fact that an <em>automatic source replacement</em> retired when the same
+     * source text yields it again.
+     *
+     * <p>The idempotency key of an ordinary rewrite is stable, so replaying the same chunk returns
+     * the RETRACTED row instead of current evidence. A new source generation is derived from the
+     * retraction audit's replacement operation: the same retry maps to the same revision (no
+     * duplicates), a later replacement of the revived version maps to the next revision (the chain
+     * can come back), and manual or governance retractions are never reactivated. Every old version
+     * keeps its retraction record so {@code knownAsOf} history stays readable.</p>
+     */
+    private RelationAssertion reviveAutomaticallyRetracted(
+        RelationAssertionStore assertionStore,
+        RelationAssertion stored,
+        RelationAssertion attempted,
+        Instant now
+    ) {
+        RelationAssertion current = stored;
+        Set<String> visitedRevisions = new LinkedHashSet<>();
+        for (int generation = 0;
+            generation < MAX_REVIVAL_GENERATIONS
+                && current.status() == AssertionStatus.RETRACTED;
+            generation++) {
+            Optional<AssertionRetraction> audit =
+                assertionStore.findRetraction(workspaceId, current.assertionId());
+            if (audit.isEmpty()) {
+                return current;
+            }
+            RetractionAudit detail = audit.get().audit();
+            if (!RetractionAudit.SOURCE_REPLACED.equals(detail.reason())
+                || detail.operationId() == null
+                || detail.operationId().isBlank()) {
+                return current;
+            }
+            String revision = REVIVAL_REVISION_PREFIX + detail.operationId();
+            if (!visitedRevisions.add(revision)) {
+                return current;
+            }
+            RelationAssertion revived = attempted.toBuilder()
+                .idempotencyKey(FactIdentity.idempotencyKey(
+                    workspaceId,
+                    attempted.relationType(),
+                    attempted.participants(),
+                    attempted.sourceDocumentId(),
+                    attempted.sourceChunkId(),
+                    revision,
+                    attempted.validFrom(),
+                    attempted.validTo(),
+                    attempted.description(),
+                    attempted.attributes()))
+                .sourceRevisionId(revision)
+                .recordedAt(now)
+                .build();
+            RelationAssertion appended = assertionStore.append(revived);
+            log.info(
+                "temporal_assertion_event=fact_reappeared workspaceId={} documentId={}"
+                    + " previousAssertionId={} assertionId={} sourceRevision={}",
+                workspaceId,
+                attempted.sourceDocumentId(),
+                current.assertionId(),
+                appended.assertionId(),
+                revision
+            );
+            current = appended;
         }
+        return current;
     }
 
     private List<SourceReplacement> pendingReplacements(String documentId) {
@@ -517,8 +613,20 @@ final class AssertionIngestWriter {
             try {
                 Optional<RelationEdgeProjection> projection = projector.rebuild(edgeId, now);
                 if (projection.isPresent()) {
-                    if (projectionStore.saveIfNewer(projection.get()).accepted()) {
+                    RelationProjectionStore.ProjectionWriteResult result =
+                        projectionStore.saveIfNewer(projection.get());
+                    if (result.accepted()) {
                         projected++;
+                    } else if (matchesStoredProjection(projectionStore, projection.get())) {
+                        // A concurrent writer reached the same converged state; the read model is
+                        // correct even though this attempt did not move the fence.
+                        projected++;
+                    } else {
+                        failures.put(edgeId, new TemporalValidationException(
+                            TemporalDiagnostics.TEMPORAL_PROJECTION_REJECTED,
+                            "projection write rejected and stored state does not reflect "
+                                + "the rebuilt convergence"
+                        ));
                     }
                     continue;
                 }
@@ -529,13 +637,28 @@ final class AssertionIngestWriter {
                     RelationProjectionStore.StoredKey stored =
                         projectionStore.storedKey(workspaceId, edgeId).orElse(null);
                     if (stored != null) {
+                        long deleteVersion = stored.projectionVersion() + 1;
                         projectionStore.delete(
                             workspaceId,
                             edgeId,
                             stored.sourceWatermark(),
-                            stored.projectionVersion() + 1,
+                            deleteVersion,
                             now
                         );
+                        if (!isTombstoned(
+                            projectionStore,
+                            workspaceId,
+                            edgeId,
+                            stored.sourceWatermark(),
+                            deleteVersion
+                        )) {
+                            failures.put(edgeId, new TemporalValidationException(
+                                TemporalDiagnostics.TEMPORAL_PROJECTION_REJECTED,
+                                "tombstone delete did not remove the live projection"
+                            ));
+                        } else {
+                            projected++;
+                        }
                     }
                 }
             } catch (RuntimeException failure) {
@@ -551,6 +674,57 @@ final class AssertionIngestWriter {
             }
         }
         return new ProjectionOutcome(projected, Map.copyOf(failures));
+    }
+
+    /**
+     * Verifies that the persisted projection already matches the rebuilt convergence. A rejected
+     * conditional write is only safe when the stored row carries the same assertions; otherwise the
+     * old source may still be visible in the read model.
+     */
+    private static boolean matchesStoredProjection(
+        RelationProjectionStore projectionStore,
+        RelationEdgeProjection expected
+    ) {
+        Optional<RelationEdgeProjection> stored = projectionStore.find(
+            expected.workspaceId(), expected.edgeId()
+        );
+        return stored.filter(actual -> !actual.tombstone())
+            .map(RelationEdgeProjection::assertionIds)
+            .filter(expected.assertionIds()::equals)
+            .isPresent();
+    }
+
+    /**
+     * Verifies that an edge is no longer readable and that the stored fence is at least as new as
+     * the delete fence supplied by the caller.
+     */
+    private static boolean isTombstoned(
+        RelationProjectionStore projectionStore,
+        String workspaceId,
+        String edgeId,
+        long expectedSourceWatermark,
+        long expectedProjectionVersion
+    ) {
+        Optional<RelationEdgeProjection> live = projectionStore.find(workspaceId, edgeId);
+        if (live.isPresent()) {
+            return false;
+        }
+        Optional<RelationProjectionStore.StoredKey> stored =
+            projectionStore.storedKey(workspaceId, edgeId);
+        if (stored.isEmpty()) {
+            return false;
+        }
+        RelationProjectionStore.StoredKey key = stored.get();
+        return !isNewerFence(expectedSourceWatermark, expectedProjectionVersion, key.sourceWatermark(), key.projectionVersion());
+    }
+
+    private static boolean isNewerFence(
+        long watermark1,
+        long version1,
+        long watermark2,
+        long version2
+    ) {
+        return watermark1 > watermark2 || (watermark1 == watermark2 && version1 > version2);
     }
 
     private record ProjectionOutcome(int projected, Map<String, RuntimeException> failures) {

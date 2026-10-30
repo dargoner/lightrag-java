@@ -10,6 +10,12 @@ import java.util.Objects;
 import java.util.Optional;
 
 public final class PostgresSchemaManager {
+    /**
+     * Highest schema version this SDK understands. Declared once so callers and tests never
+     * hardcode a version that a new migration would silently invalidate.
+     */
+    public static final int LATEST_SCHEMA_VERSION = 10;
+
     private static final String STORAGE_SCHEMA_KEY = "storage";
 
     private final DataSource dataSource;
@@ -118,12 +124,12 @@ public final class PostgresSchemaManager {
             new Migration(7, versionSevenStatements()),
             new Migration(8, versionEightStatements()),
             new Migration(9, versionNineStatements()),
-            new Migration(10, replacementStatements(config))
+            new Migration(LATEST_SCHEMA_VERSION, replacementStatements(config))
         );
     }
 
     private int latestSchemaVersion() {
-        return migrations().get(migrations().size() - 1).version();
+        return LATEST_SCHEMA_VERSION;
     }
 
     private List<String> versionThreeStatements() {

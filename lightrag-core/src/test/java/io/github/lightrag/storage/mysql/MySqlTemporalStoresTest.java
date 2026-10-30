@@ -51,7 +51,8 @@ class MySqlTemporalStoresTest extends TemporalJdbcStoresContractTest {
                 new MySqlRelationAssertionStore(dataSource, config),
                 new MySqlDocumentValidityStore(dataSource, config),
                 new MySqlRelationProjectionOutbox(dataSource, config),
-                new MySqlRelationProjectionStore(dataSource, config)
+                new MySqlRelationProjectionStore(dataSource, config),
+                new MySqlSourceReplacementStore(dataSource, config)
             );
         }
         return stores;

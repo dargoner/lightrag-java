@@ -26,7 +26,13 @@ import io.github.lightrag.temporal.DocumentValidityStore;
 import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.SourceReplacementStore;
+import io.github.lightrag.temporal.StoreBackedTemporalStateStore;
+import io.github.lightrag.temporal.TemporalDiagnostics;
 import io.github.lightrag.temporal.TemporalGraphView;
+import io.github.lightrag.temporal.TemporalStateStore;
+import io.github.lightrag.temporal.TemporalValidationException;
+import io.github.lightrag.temporal.assertion.AssertionLinkStore;
 import io.github.lightrag.temporal.projection.DefaultTemporalGraphView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -80,6 +86,7 @@ public final class PostgresStorageProvider implements AtomicStorageProvider, Aut
     private final DocumentGraphSnapshotStore documentGraphSnapshotStore;
     private final DocumentGraphJournalStore documentGraphJournalStore;
     private final RelationAssertionStore relationAssertionStore;
+    private final PostgresSourceReplacementStore sourceReplacementStore;
     private final DocumentValidityStore documentValidityStore;
     private final RelationProjectionOutbox relationProjectionOutbox;
     private final RelationProjectionStore relationProjectionStore;
@@ -216,6 +223,7 @@ public final class PostgresStorageProvider implements AtomicStorageProvider, Aut
                 trackedDocumentGraphIds
             );
             this.relationAssertionStore = new PostgresRelationAssertionStore(jdbcDataSource, resolvedConfig);
+            this.sourceReplacementStore = new PostgresSourceReplacementStore(jdbcDataSource, resolvedConfig);
             this.documentValidityStore = new PostgresDocumentValidityStore(jdbcDataSource, resolvedConfig);
             this.relationProjectionOutbox = new PostgresRelationProjectionOutbox(jdbcDataSource, resolvedConfig);
             this.relationProjectionStore = new PostgresRelationProjectionStore(jdbcDataSource, resolvedConfig);
@@ -319,6 +327,11 @@ public final class PostgresStorageProvider implements AtomicStorageProvider, Aut
     }
 
     @Override
+    public SourceReplacementStore sourceReplacementStore() {
+        return sourceReplacementStore;
+    }
+
+    @Override
     public DocumentValidityStore documentValidityStore() {
         return documentValidityStore;
     }
@@ -331,6 +344,23 @@ public final class PostgresStorageProvider implements AtomicStorageProvider, Aut
     @Override
     public RelationProjectionStore relationProjectionStore() {
         return relationProjectionStore;
+    }
+
+    @Override
+    public TemporalStateStore temporalStateStore() {
+        if (!(relationAssertionStore instanceof AssertionLinkStore links)) {
+            throw new TemporalValidationException(
+                TemporalDiagnostics.TEMPORAL_UNSUPPORTED,
+                "assertion store does not expose supersede links for snapshot capture"
+            );
+        }
+        return new StoreBackedTemporalStateStore(
+            relationAssertionStore,
+            links,
+            documentValidityStore,
+            relationProjectionStore,
+            relationProjectionOutbox
+        );
     }
 
     @Override

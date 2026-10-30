@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * PostgreSQL ledger of source replacements. Rows survive the chunk deletion that created them, so a
@@ -73,6 +74,46 @@ public final class PostgresSourceReplacementStore implements SourceReplacementSt
             )) {
                 statement.setString(1, workspaceId);
                 statement.setString(2, documentId);
+                return readAll(statement);
+            }
+        });
+    }
+
+    @Override
+    public List<SourceReplacement> findByDocument(String workspaceId, String documentId) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(documentId, "documentId");
+        return connectionAccess.withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                """
+                SELECT %s
+                FROM %s
+                WHERE workspace_id = ?
+                  AND document_id = ?
+                ORDER BY registered_at_ms, operation_id
+                """.formatted(COLUMNS, replacementTable)
+            )) {
+                statement.setString(1, workspaceId);
+                statement.setString(2, documentId);
+                return readAll(statement);
+            }
+        });
+    }
+
+    @Override
+    public List<SourceReplacement> findRegistered(String workspaceId) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        return connectionAccess.withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                """
+                SELECT %s
+                FROM %s
+                WHERE workspace_id = ?
+                  AND status = 'REGISTERED'
+                ORDER BY registered_at_ms, operation_id
+                """.formatted(COLUMNS, replacementTable)
+            )) {
+                statement.setString(1, workspaceId);
                 return readAll(statement);
             }
         });
@@ -139,6 +180,137 @@ public final class PostgresSourceReplacementStore implements SourceReplacementSt
                 statement.setString(3, workspaceId);
                 statement.setString(4, operationId);
                 return statement.executeUpdate() > 0;
+            }
+        });
+    }
+
+    @Override
+    public boolean reopenFailedForRetry(String workspaceId, String operationId, Instant at) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(operationId, "operationId");
+        Objects.requireNonNull(at, "at");
+        return connectionAccess.withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                """
+                UPDATE %s
+                SET status = 'REGISTERED', completed_at_ms = NULL, failure_reason = NULL
+                WHERE workspace_id = ?
+                  AND operation_id = ?
+                  AND status = 'FAILED'
+                """.formatted(replacementTable)
+            )) {
+                statement.setString(1, workspaceId);
+                statement.setString(2, operationId);
+                return statement.executeUpdate() > 0;
+            }
+        });
+    }
+
+    @Override
+    public long deleteTerminalBefore(
+        String workspaceId,
+        Instant cutoff,
+        int limit,
+        Set<ReplacementStatus> statuses
+    ) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(cutoff, "cutoff");
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit must be positive");
+        }
+        List<ReplacementStatus> removable = ReplacementStatus.terminalStatuses(statuses);
+        return connectionAccess.withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                """
+                DELETE FROM %s
+                WHERE (workspace_id, operation_id) IN (
+                    SELECT workspace_id, operation_id
+                    FROM %s
+                    WHERE workspace_id = ?
+                      AND status IN (%s)
+                      AND completed_at_ms < ?
+                    ORDER BY completed_at_ms, operation_id
+                    LIMIT ?
+                )
+                """.formatted(
+                    replacementTable,
+                    replacementTable,
+                    statusPlaceholders(removable.size())
+                )
+            )) {
+                statement.setString(1, workspaceId);
+                int index = 2;
+                for (ReplacementStatus status : removable) {
+                    statement.setString(index++, status.name());
+                }
+                PostgresTemporalCodec.setInstant(statement, index++, cutoff);
+                statement.setInt(index, limit);
+                return statement.executeUpdate();
+            }
+        });
+    }
+
+    private static String statusPlaceholders(int count) {
+        return String.join(", ", java.util.Collections.nCopies(count, "?"));
+    }
+
+    @Override
+    public long purgeTerminalBefore(
+        Instant cutoff,
+        int limit,
+        Set<ReplacementStatus> statuses
+    ) {
+        Objects.requireNonNull(cutoff, "cutoff");
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit must be positive");
+        }
+        List<ReplacementStatus> removable = ReplacementStatus.terminalStatuses(statuses);
+        return connectionAccess.withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                """
+                DELETE FROM %s
+                WHERE (workspace_id, operation_id) IN (
+                    SELECT workspace_id, operation_id
+                    FROM %s
+                    WHERE status IN (%s)
+                      AND completed_at_ms < ?
+                    ORDER BY completed_at_ms, operation_id
+                    LIMIT ?
+                )
+                """.formatted(
+                    replacementTable,
+                    replacementTable,
+                    statusPlaceholders(removable.size())
+                )
+            )) {
+                int index = 1;
+                for (ReplacementStatus status : removable) {
+                    statement.setString(index++, status.name());
+                }
+                PostgresTemporalCodec.setInstant(statement, index++, cutoff);
+                statement.setInt(index, limit);
+                return statement.executeUpdate();
+            }
+        });
+    }
+
+    @Override
+    public List<String> findRegisteredWorkspaces() {
+        return connectionAccess.withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                """
+                SELECT DISTINCT workspace_id
+                FROM %s
+                WHERE status = 'REGISTERED'
+                ORDER BY workspace_id
+                """.formatted(replacementTable)
+            );
+                 ResultSet resultSet = statement.executeQuery()) {
+                List<String> workspaces = new ArrayList<>();
+                while (resultSet.next()) {
+                    workspaces.add(resultSet.getString(1));
+                }
+                return workspaces;
             }
         });
     }

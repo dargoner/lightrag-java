@@ -56,6 +56,37 @@ public interface RelationAssertionStore {
     void markRetracted(String workspaceId, String assertionId, Instant at, String reason);
 
     /**
+     * Deletes at most {@code limit} <em>source-replacement</em> retraction audits that are older
+     * than {@code cutoff} and whose replacement operation is no longer present in the ledger.
+     *
+     * <p>Audits of manual retractions carry no operation id and are governance history: they are
+     * retained regardless of age. An audit whose ledger row still exists is also retained so the
+     * replacement and its retraction evidence remain traceable together.</p>
+     *
+     * @return number of audit rows deleted; stores without an audit table return {@code 0}
+     */
+    default long deleteSourceReplacementAuditsBefore(
+        String workspaceId,
+        Instant cutoff,
+        int limit
+    ) {
+        return 0L;
+    }
+
+    /**
+     * Deletes at most {@code limit} expired source-replacement audits across every workspace.
+     *
+     * <p>Same retention rule as {@link #deleteSourceReplacementAuditsBefore(String, Instant, int)},
+     * applied to the whole table: audits of a workspace whose knowledge base no longer exists must
+     * expire too, even though that workspace is no longer enumerable by the caller.</p>
+     *
+     * @return number of audit rows deleted; stores without an audit table return {@code 0}
+     */
+    default long purgeSourceReplacementAuditsBefore(Instant cutoff, int limit) {
+        return 0L;
+    }
+
+    /**
      * Retracts {@code assertionId} and persists {@code audit} as the durable retraction record.
      *
      * <p>Implementations that own a retraction audit table must perform both writes in one

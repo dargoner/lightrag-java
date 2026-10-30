@@ -16,6 +16,7 @@ import io.github.lightrag.api.TaskStageStatus;
 import io.github.lightrag.api.TaskStatus;
 import io.github.lightrag.api.TaskType;
 import io.github.lightrag.exception.StorageException;
+import io.github.lightrag.indexing.TemporalStateSupport;
 import io.github.lightrag.storage.ChunkStore;
 import io.github.lightrag.storage.DocumentGraphJournalStore;
 import io.github.lightrag.storage.DocumentGraphSnapshotStore;
@@ -58,6 +59,16 @@ class PostgresStorageProviderTest {
     private static final SharedPostgresContainer POSTGRES = new SharedPostgresContainer(
         DockerImageName.parse("pgvector/pgvector:pg16").asCompatibleSubstituteFor("postgres")
     );
+    @Test
+    @DisplayName("exposes the temporal state store used by snapshot capture")
+    void exposesTemporalStateStoreForSnapshotCapture() {
+        PostgresStorageConfig config = newConfig();
+        try (PostgresStorageProvider provider = new PostgresStorageProvider(config, new InMemorySnapshotStore())) {
+            assertThat(TemporalStateSupport.supported(provider)).isTrue();
+            assertThat(provider.temporalStateStore().capture("default")).isNotNull();
+        }
+    }
+
     @Test
     @DisplayName("bootstraps the PostgreSQL schema and required tables")
     void bootstrapsSchemaAndRequiredTables() throws SQLException {
@@ -145,7 +156,7 @@ class PostgresStorageProviderTest {
                     .containsExactly("workspace_id", "task_id", "document_id");
                 assertThat(primaryKeyColumns(connection, config, "task_stage"))
                     .containsExactly("workspace_id", "task_id", "stage");
-                assertThat(schemaVersion(connection, config)).contains(9);
+                assertThat(schemaVersion(connection, config)).contains(PostgresSchemaManager.LATEST_SCHEMA_VERSION);
             }
         }
     }
@@ -311,7 +322,7 @@ class PostgresStorageProviderTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("schema version")
                 .hasMessageContaining("999")
-                .hasMessageContaining("9");
+                .hasMessageContaining(String.valueOf(PostgresSchemaManager.LATEST_SCHEMA_VERSION));
         }
     }
 
@@ -333,7 +344,7 @@ class PostgresStorageProviderTest {
                 )) {
                     connection.createStatement().execute("DROP TABLE " + config.qualifiedTableName("documents"));
                     assertThat(existingTables(connection, config.schema())).doesNotContain("lightrag_documents");
-                    assertThat(schemaVersion(connection, config)).contains(9);
+                    assertThat(schemaVersion(connection, config)).contains(PostgresSchemaManager.LATEST_SCHEMA_VERSION);
                 }
             }
 
@@ -350,7 +361,7 @@ class PostgresStorageProviderTest {
                 assertThat(existingTables(connection, config.schema())).contains("lightrag_task");
                 assertThat(existingTables(connection, config.schema())).contains("lightrag_task_stage");
                 assertThat(existingTables(connection, config.schema())).contains("lightrag_llm_cache");
-                assertThat(schemaVersion(connection, config)).contains(9);
+                assertThat(schemaVersion(connection, config)).contains(PostgresSchemaManager.LATEST_SCHEMA_VERSION);
             }
         }
     }

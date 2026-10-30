@@ -74,6 +74,7 @@ public final class PostgresRelationAssertionStore implements RelationAssertionSt
     private final String evidenceTable;
     private final String linkTable;
     private final String retractionTable;
+    private final String replacementTable;
 
     public PostgresRelationAssertionStore(DataSource dataSource, PostgresStorageConfig config) {
         this(JdbcConnectionAccess.forDataSource(dataSource), config);
@@ -87,6 +88,7 @@ public final class PostgresRelationAssertionStore implements RelationAssertionSt
         this.evidenceTable = storageConfig.qualifiedTableName("relation_assertion_evidence");
         this.linkTable = storageConfig.qualifiedTableName("assertion_supersede_link");
         this.retractionTable = storageConfig.qualifiedTableName("relation_assertion_retraction");
+        this.replacementTable = storageConfig.qualifiedTableName("relation_source_replacement");
     }
 
     @Override
@@ -356,6 +358,73 @@ public final class PostgresRelationAssertionStore implements RelationAssertionSt
                     }
                     return Optional.of(readRetraction(resultSet));
                 }
+            }
+        });
+    }
+
+    @Override
+    public long deleteSourceReplacementAuditsBefore(String workspaceId, Instant cutoff, int limit) {
+        Objects.requireNonNull(workspaceId, "workspaceId");
+        Objects.requireNonNull(cutoff, "cutoff");
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit must be positive");
+        }
+        return connectionAccess.withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                """
+                DELETE FROM %s
+                WHERE (workspace_id, assertion_id) IN (
+                    SELECT r.workspace_id, r.assertion_id
+                    FROM %s r
+                    WHERE r.workspace_id = ?
+                      AND r.operation_id IS NOT NULL
+                      AND r.retracted_at_ms < ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM %s s
+                          WHERE s.workspace_id = r.workspace_id
+                            AND s.operation_id = r.operation_id
+                      )
+                    ORDER BY r.retracted_at_ms, r.assertion_id
+                    LIMIT ?
+                )
+                """.formatted(retractionTable, retractionTable, replacementTable)
+            )) {
+                statement.setString(1, workspaceId);
+                PostgresTemporalCodec.setInstant(statement, 2, cutoff);
+                statement.setInt(3, limit);
+                return statement.executeUpdate();
+            }
+        });
+    }
+
+    @Override
+    public long purgeSourceReplacementAuditsBefore(Instant cutoff, int limit) {
+        Objects.requireNonNull(cutoff, "cutoff");
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit must be positive");
+        }
+        return connectionAccess.withConnection(connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(
+                """
+                DELETE FROM %s
+                WHERE (workspace_id, assertion_id) IN (
+                    SELECT r.workspace_id, r.assertion_id
+                    FROM %s r
+                    WHERE r.operation_id IS NOT NULL
+                      AND r.retracted_at_ms < ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM %s s
+                          WHERE s.workspace_id = r.workspace_id
+                            AND s.operation_id = r.operation_id
+                      )
+                    ORDER BY r.retracted_at_ms, r.assertion_id
+                    LIMIT ?
+                )
+                """.formatted(retractionTable, retractionTable, replacementTable)
+            )) {
+                PostgresTemporalCodec.setInstant(statement, 1, cutoff);
+                statement.setInt(2, limit);
+                return statement.executeUpdate();
             }
         });
     }

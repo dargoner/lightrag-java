@@ -34,7 +34,8 @@ class PostgresTemporalStoresTest extends TemporalJdbcStoresContractTest {
                 new PostgresRelationAssertionStore(dataSource, config),
                 new PostgresDocumentValidityStore(dataSource, config),
                 new PostgresRelationProjectionOutbox(dataSource, config),
-                new PostgresRelationProjectionStore(dataSource, config)
+                new PostgresRelationProjectionStore(dataSource, config),
+                new PostgresSourceReplacementStore(dataSource, config)
             );
         }
         return stores;

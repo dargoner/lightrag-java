@@ -18,6 +18,7 @@ import io.github.lightrag.api.TaskStatus;
 import io.github.lightrag.api.TaskType;
 import io.github.lightrag.api.WorkspaceScope;
 import io.github.lightrag.exception.StorageException;
+import io.github.lightrag.indexing.TemporalStateSupport;
 import io.github.lightrag.storage.ChunkStore;
 import io.github.lightrag.storage.DocumentGraphJournalStore;
 import io.github.lightrag.storage.DocumentGraphSnapshotStore;
@@ -153,6 +154,25 @@ class PostgresMilvusNeo4jStorageProviderTest {
                 assertThat(atomicChunkStore.get()).isNotSameAs(provider.chunkStore());
                 assertThat(atomicGraphStore.get()).isNotSameAs(provider.graphStore());
                 assertThat(atomicVectorStore.get()).isNotSameAs(provider.vectorStore());
+            }
+        }
+    }
+
+    @Test
+    void exposesTemporalStateStoreForSnapshotCapture() {
+        var config = newConfig();
+        try (var dataSource = newDataSource(config)) {
+            try (var provider = new PostgresMilvusNeo4jStorageProvider(
+                dataSource,
+                config,
+                new InMemorySnapshotStore(),
+                new WorkspaceScope("default"),
+                new RecordingGraphProjection(),
+                new RecordingMilvusProjection(),
+                new ReentrantReadWriteLock(true)
+            )) {
+                assertThat(TemporalStateSupport.supported(provider)).isTrue();
+                assertThat(provider.temporalStateStore().capture("default")).isNotNull();
             }
         }
     }

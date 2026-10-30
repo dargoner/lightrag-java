@@ -21,6 +21,9 @@ import io.github.lightrag.temporal.RelationAssertionStore;
 import io.github.lightrag.temporal.RelationEdgeProjection;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.RelationProjectionStore;
+import io.github.lightrag.temporal.ReplacementStatus;
+import io.github.lightrag.temporal.SourceReplacement;
+import io.github.lightrag.temporal.SourceReplacementStore;
 import io.github.lightrag.temporal.TimeInterval;
 import io.github.lightrag.temporal.TimeKind;
 import io.github.lightrag.temporal.TimePrecision;
@@ -45,6 +48,23 @@ public abstract class TemporalJdbcStoresContractTest {
     private static final Instant T1 = Instant.parse("2024-02-01T00:00:00Z");
     private static final Instant T2 = Instant.parse("2024-03-01T00:00:00Z");
     private static final Instant T3 = Instant.parse("2024-04-01T00:00:00Z");
+    /**
+     * Workspace-wide purges are destructive for every workspace in the shared test database, so the
+     * tests that exercise them stamp their rows far before any other test's timestamps and cut in
+     * disjoint windows that also exclude each other's leftovers; otherwise one purge deletes
+     * another test's fixtures and the exact purge counts depend on execution order.
+     */
+    private static final Instant PURGE_ALL_AT = Instant.parse("2000-01-01T00:00:00Z");
+
+    private static final Instant PURGE_ALL_CUTOFF = Instant.parse("2000-06-01T00:00:00Z");
+
+    private static final Instant PURGE_STATUS_AT = Instant.parse("2001-01-01T00:00:00Z");
+
+    private static final Instant PURGE_STATUS_CUTOFF = Instant.parse("2001-06-01T00:00:00Z");
+
+    private static final Instant PURGE_AUDIT_AT = Instant.parse("2002-01-01T00:00:00Z");
+
+    private static final Instant PURGE_AUDIT_CUTOFF = Instant.parse("2002-06-01T00:00:00Z");
     private static final String RELATION = "works_for";
 
     protected abstract Stores stores();
@@ -538,6 +558,257 @@ public abstract class TemporalJdbcStoresContractTest {
         assertThat(outbox.list(workspace)).hasSize(1);
     }
 
+    @Test
+    void sourceReplacementRegisterMergesChunkIdsAndKeepsTerminalRowsImmutable() {
+        var workspace = newWorkspace();
+        var store = stores().sourceReplacementStore();
+        var replacement = sourceReplacement(workspace, "doc-1", "op-1", List.of("c1"), "task-1");
+
+        var first = store.register(replacement);
+        assertThat(first.status()).isEqualTo(ReplacementStatus.REGISTERED);
+
+        var second = store.register(sourceReplacement(workspace, "doc-1", "op-1", List.of("c2"), "task-1"));
+        assertThat(second.replacedChunkIds()).containsExactly("c1", "c2");
+
+        store.markApplied(workspace, "op-1", T1);
+        var applied = store.find(workspace, "op-1").orElseThrow();
+        assertThat(applied.status()).isEqualTo(ReplacementStatus.APPLIED);
+
+        var afterTerminal = store.register(sourceReplacement(workspace, "doc-1", "op-1", List.of("c3"), "task-1"));
+        assertThat(afterTerminal.replacedChunkIds()).isEqualTo(applied.replacedChunkIds());
+    }
+
+    @Test
+    void sourceReplacementDeleteTerminalBeforeOnlyRemovesExpiredTerminalRows() {
+        var workspace = newWorkspace();
+        var store = stores().sourceReplacementStore();
+        store.register(sourceReplacement(workspace, "doc-1", "op-1", List.of("c1"), "task-1"));
+        store.markApplied(workspace, "op-1", T0);
+        store.register(sourceReplacement(workspace, "doc-1", "op-2", List.of("c2"), "task-1"));
+        store.markFailed(workspace, "op-2", T0, "failed");
+        store.register(sourceReplacement(workspace, "doc-1", "op-3", List.of("c3"), "task-1"));
+
+        assertThat(store.deleteTerminalBefore(workspace, T1)).isEqualTo(2L);
+        assertThat(store.find(workspace, "op-1")).isEmpty();
+        assertThat(store.find(workspace, "op-2")).isEmpty();
+        assertThat(store.find(workspace, "op-3"))
+            .isPresent()
+            .hasValueSatisfying(r -> assertThat(r.status()).isEqualTo(ReplacementStatus.REGISTERED));
+    }
+
+    @Test
+    void sourceReplacementReopenFailedForRetryKeepsOriginalChunkSet() {
+        var workspace = newWorkspace();
+        var store = stores().sourceReplacementStore();
+        var first = store.register(sourceReplacement(workspace, "doc-1", "op-1", List.of("c1"), "task-1"));
+        store.markFailed(workspace, "op-1", T0, "ingest failed");
+
+        // Terminal rows stay immutable, so a retry cannot re-register the new chunk set.
+        store.register(sourceReplacement(workspace, "doc-1", "op-1", List.of("c2"), "task-1"));
+        assertThat(store.find(workspace, "op-1").orElseThrow().replacedChunkIds())
+            .containsExactly("c1");
+
+        assertThat(store.reopenFailedForRetry(workspace, "op-1", T2)).isTrue();
+        var reopened = store.find(workspace, "op-1").orElseThrow();
+        assertThat(reopened.status()).isEqualTo(ReplacementStatus.REGISTERED);
+        assertThat(reopened.replacedChunkIds()).containsExactly("c1");
+        assertThat(reopened.registeredAt()).isEqualTo(first.registeredAt());
+        assertThat(reopened.completedAt()).isNull();
+        assertThat(reopened.failureReason()).isNull();
+
+        // A converged operation must not be reopened by a later retry request.
+        store.markApplied(workspace, "op-1", T3);
+        assertThat(store.reopenFailedForRetry(workspace, "op-1", T3)).isFalse();
+        assertThat(store.find(workspace, "op-1").orElseThrow().status())
+            .isEqualTo(ReplacementStatus.APPLIED);
+    }
+
+    @Test
+    void sourceReplacementLookupsExposeRegisteredAndAllStatuses() {
+        var workspace = newWorkspace();
+        var store = stores().sourceReplacementStore();
+        store.register(sourceReplacement(workspace, "doc-1", "op-1", List.of("c1"), "task-1"));
+        store.register(sourceReplacement(workspace, "doc-1", "op-2", List.of("c2"), "task-1"));
+        store.register(sourceReplacement(workspace, "doc-2", "op-3", List.of("c3"), "task-1"));
+        store.markApplied(workspace, "op-1", T1);
+        store.markFailed(workspace, "op-2", T1, "failed");
+
+        assertThat(store.findByDocument(workspace, "doc-1"))
+            .extracting(SourceReplacement::operationId)
+            .containsExactly("op-1", "op-2");
+        assertThat(store.findRegistered(workspace))
+            .extracting(SourceReplacement::operationId)
+            .containsExactly("op-3");
+
+        store.reopenFailedForRetry(workspace, "op-2", T2);
+        assertThat(store.findRegistered(workspace))
+            .extracting(SourceReplacement::operationId)
+            .containsExactlyInAnyOrder("op-2", "op-3");
+        assertThat(store.findByDocument(newWorkspace(), "doc-1")).isEmpty();
+    }
+
+    @Test
+    void sourceReplacementDeleteTerminalBeforeHonorsBatchLimit() {
+        var workspace = newWorkspace();
+        var store = stores().sourceReplacementStore();
+        store.register(sourceReplacement(workspace, "doc-1", "op-1", List.of("c1"), "task-1"));
+        store.markApplied(workspace, "op-1", T0);
+        store.register(sourceReplacement(workspace, "doc-1", "op-2", List.of("c2"), "task-1"));
+        store.markFailed(workspace, "op-2", T0, "failed");
+        store.register(sourceReplacement(workspace, "doc-1", "op-3", List.of("c3"), "task-1"));
+        store.markApplied(workspace, "op-3", T0);
+
+        assertThat(store.deleteTerminalBefore(workspace, T1, 2)).isEqualTo(2L);
+        assertThat(store.find(workspace, "op-1")).isEmpty();
+        assertThat(store.find(workspace, "op-2")).isEmpty();
+        assertThat(store.find(workspace, "op-3")).isPresent();
+
+        assertThat(store.deleteTerminalBefore(workspace, T1, 2)).isEqualTo(1L);
+        assertThat(store.find(workspace, "op-3")).isEmpty();
+    }
+
+    @Test
+    void sourceReplacementDeleteTerminalBeforeCanKeepFailedRecoveryRows() {
+        var workspace = newWorkspace();
+        var store = stores().sourceReplacementStore();
+        store.register(sourceReplacement(workspace, "doc-1", "op-1", List.of("c1"), "task-1"));
+        store.markApplied(workspace, "op-1", T0);
+        store.register(sourceReplacement(workspace, "doc-1", "op-2", List.of("c2"), "task-1"));
+        store.markFailed(workspace, "op-2", T0, "failed");
+
+        assertThat(store.deleteTerminalBefore(
+            workspace, T1, 10, Set.of(ReplacementStatus.APPLIED)
+        )).isEqualTo(1L);
+        assertThat(store.find(workspace, "op-1")).isEmpty();
+        assertThat(store.find(workspace, "op-2")).isPresent();
+
+        assertThatThrownBy(() -> store.deleteTerminalBefore(
+            workspace, T1, 10, Set.of(ReplacementStatus.REGISTERED)
+        ))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void sourceReplacementAuditCleanupKeepsLiveLedgerAndManualAudits() {
+        var workspace = newWorkspace();
+        var assertions = stores().assertionStore();
+        var replacements = stores().sourceReplacementStore();
+        assertions.append(assertion("a-live", "k-live", workspace, "alice", "acme", T0, null, T0));
+        assertions.recordRetraction(new io.github.lightrag.temporal.AssertionRetraction(
+            workspace,
+            "a-live",
+            T0,
+            new io.github.lightrag.temporal.RetractionAudit(
+                "SOURCE_REPLACED", "test", "task-1", "op-live"
+            )
+        ));
+        replacements.register(sourceReplacement(workspace, "doc-1", "op-live", List.of("c1"), "task-1"));
+
+        assertions.append(assertion("a-gone", "k-gone", workspace, "bob", "acme", T0, null, T0));
+        assertions.recordRetraction(new io.github.lightrag.temporal.AssertionRetraction(
+            workspace,
+            "a-gone",
+            T0,
+            new io.github.lightrag.temporal.RetractionAudit(
+                "SOURCE_REPLACED", "test", "task-1", "op-gone"
+            )
+        ));
+
+        assertions.append(assertion("a-manual", "k-manual", workspace, "carol", "acme", T0, null, T0));
+        assertions.recordRetraction(new io.github.lightrag.temporal.AssertionRetraction(
+            workspace,
+            "a-manual",
+            T0,
+            io.github.lightrag.temporal.RetractionAudit.manual("治理人工撤回")
+        ));
+
+        assertThat(assertions.deleteSourceReplacementAuditsBefore(workspace, T1, 10)).isEqualTo(1L);
+        assertThat(assertions.findRetraction(workspace, "a-gone")).isEmpty();
+        assertThat(assertions.findRetraction(workspace, "a-live")).isPresent();
+        assertThat(assertions.findRetraction(workspace, "a-manual")).isPresent();
+    }
+
+    @Test
+    void sourceReplacementPurgeTerminalBeforeSpansWorkspacesAndKeepsOpenRows() {
+        var workspace = newWorkspace();
+        var otherWorkspace = newWorkspace();
+        var store = stores().sourceReplacementStore();
+        store.register(sourceReplacement(workspace, "doc-1", "op-1", List.of("c1"), "task-1"));
+        store.markApplied(workspace, "op-1", PURGE_ALL_AT);
+        store.register(sourceReplacement(workspace, "doc-1", "op-open", List.of("c2"), "task-1"));
+        store.register(sourceReplacement(otherWorkspace, "doc-2", "op-2", List.of("c3"), "task-2"));
+        store.markFailed(otherWorkspace, "op-2", PURGE_ALL_AT, "failed");
+
+        assertThat(store.purgeTerminalBefore(PURGE_ALL_CUTOFF, 10)).isEqualTo(2L);
+        assertThat(store.find(workspace, "op-1")).isEmpty();
+        assertThat(store.find(otherWorkspace, "op-2")).isEmpty();
+        assertThat(store.find(workspace, "op-open"))
+            .isPresent()
+            .hasValueSatisfying(r -> assertThat(r.status()).isEqualTo(ReplacementStatus.REGISTERED));
+    }
+
+    @Test
+    void sourceReplacementPurgeTerminalBeforeKeepsFailedRowsAtTheirLongerWindow() {
+        var workspace = newWorkspace();
+        var store = stores().sourceReplacementStore();
+        store.register(sourceReplacement(workspace, "doc-1", "op-1", List.of("c1"), "task-1"));
+        store.markApplied(workspace, "op-1", PURGE_STATUS_AT);
+        store.register(sourceReplacement(workspace, "doc-1", "op-2", List.of("c2"), "task-1"));
+        store.markFailed(workspace, "op-2", PURGE_STATUS_AT, "failed");
+
+        assertThat(store.purgeTerminalBefore(
+            PURGE_STATUS_CUTOFF, 10, Set.of(ReplacementStatus.APPLIED)
+        )).isEqualTo(1L);
+        assertThat(store.find(workspace, "op-1")).isEmpty();
+        assertThat(store.find(workspace, "op-2")).isPresent();
+    }
+
+    @Test
+    void sourceReplacementFindRegisteredWorkspacesCoversEveryWorkspace() {
+        var registered = newWorkspace();
+        var converged = newWorkspace();
+        var store = stores().sourceReplacementStore();
+        store.register(sourceReplacement(registered, "doc-1", "op-1", List.of("c1"), "task-1"));
+        store.register(sourceReplacement(converged, "doc-2", "op-2", List.of("c2"), "task-2"));
+        store.markApplied(converged, "op-2", T0);
+
+        assertThat(store.findRegisteredWorkspaces())
+            .contains(registered)
+            .doesNotContain(converged);
+    }
+
+    @Test
+    void sourceReplacementAuditPurgeSpansWorkspacesAndKeepsLiveLedger() {
+        var workspace = newWorkspace();
+        var otherWorkspace = newWorkspace();
+        var assertions = stores().assertionStore();
+        var replacements = stores().sourceReplacementStore();
+        assertions.append(assertion("a-live", "k-live", workspace, "alice", "acme", T0, null, T0));
+        assertions.recordRetraction(new io.github.lightrag.temporal.AssertionRetraction(
+            workspace,
+            "a-live",
+            PURGE_AUDIT_AT,
+            new io.github.lightrag.temporal.RetractionAudit(
+                "SOURCE_REPLACED", "test", "task-1", "op-live"
+            )
+        ));
+        replacements.register(sourceReplacement(workspace, "doc-1", "op-live", List.of("c1"), "task-1"));
+
+        assertions.append(assertion("a-orphan", "k-orphan", otherWorkspace, "bob", "acme", T0, null, T0));
+        assertions.recordRetraction(new io.github.lightrag.temporal.AssertionRetraction(
+            otherWorkspace,
+            "a-orphan",
+            PURGE_AUDIT_AT,
+            new io.github.lightrag.temporal.RetractionAudit(
+                "SOURCE_REPLACED", "test", "task-2", "op-orphan"
+            )
+        ));
+
+        assertThat(assertions.purgeSourceReplacementAuditsBefore(PURGE_AUDIT_CUTOFF, 10)).isEqualTo(1L);
+        assertThat(assertions.findRetraction(otherWorkspace, "a-orphan")).isEmpty();
+        assertThat(assertions.findRetraction(workspace, "a-live")).isPresent();
+    }
+
     private static long generationOf(List<ProjectionEvent> claimed, String eventId) {
         return claimed.stream()
             .filter(event -> event.eventId().equals(eventId))
@@ -661,6 +932,25 @@ public abstract class TemporalJdbcStoresContractTest {
         );
     }
 
+    private static SourceReplacement sourceReplacement(
+        String workspaceId,
+        String documentId,
+        String operationId,
+        List<String> chunkIds,
+        String taskId
+    ) {
+        return SourceReplacement.registered(
+            workspaceId,
+            operationId,
+            documentId,
+            chunkIds,
+            "REPROCESS",
+            "test",
+            taskId,
+            T0
+        );
+    }
+
     private static RelationEdgeProjection projection(
         String workspaceId,
         String edgeId,
@@ -748,7 +1038,8 @@ public abstract class TemporalJdbcStoresContractTest {
         RelationAssertionStore assertionStore,
         DocumentValidityStore validityStore,
         RelationProjectionOutbox outbox,
-        RelationProjectionStore projectionStore
+        RelationProjectionStore projectionStore,
+        SourceReplacementStore sourceReplacementStore
     ) {
     }
 }
