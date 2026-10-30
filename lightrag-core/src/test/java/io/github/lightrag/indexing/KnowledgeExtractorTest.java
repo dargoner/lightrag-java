@@ -30,6 +30,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class KnowledgeExtractorTest {
     @Test
+    void preservesEvidenceForUndatedRelationsAndRequestsProofForEveryRelation() {
+        var model = new RecordingChatModel("""
+            {"entities": [{"name":"A","type":"entity"},{"name":"B","type":"entity"}],
+             "relations": [{"source_entity":"A","target_entity":"B","relationship_keywords":"owns",
+               "relationship_description":"ownership","evidence_quote":"A owns B."}]}
+            """);
+        var relation = new KnowledgeExtractor(model, 0, 10_000).extract(chunk("A owns B.")).relations().get(0);
+        assertThat(relation.evidenceQuote()).isEqualTo("A owns B.");
+        assertThat(relation.validFromText()).isNull();
+        assertThat(relation.validToText()).isNull();
+        assertThat(model.requests().get(0).systemPrompt()).contains("even when no date is stated");
+    }
+    @Test
     void parsesOptionalTemporalEvidenceWithoutTreatingItAsAnAttribute() {
         var model = new RecordingChatModel("""
             {"entities": [{"name":"A","type":"entity","description":"","aliases":[]},
@@ -46,6 +59,90 @@ class KnowledgeExtractorTest {
         assertThat(relation.evidenceQuote()).isEqualTo("A owns B since 2024-01-02.");
         assertThat(relation.sourceSpan()).isEqualTo(new io.github.lightrag.types.Span(0, 25));
         assertThat(relation.attributes()).isEmpty();
+    }
+
+    @Test
+    void liftsTemporalFieldsThatTheModelNestedUnderOntologyAttributes() {
+        var model = new RecordingChatModel("""
+            {"entities": [{"name":"Alice","type":"Person","description":"","aliases":[]},
+                          {"name":"Acme","type":"Organization","description":"","aliases":[]}],
+             "relations": [{"source_entity":"Alice","target_entity":"Acme","relationship_keywords":"works at",
+               "relationship_description":"employment",
+               "attributes":{"valid_from_text":"2024-01-02","valid_to_text":"2024-12-31",
+                             "valid_from_quote":"2024-01-02","valid_to_quote":"2024-12-31"},
+               "evidence_quote":"Alice works at Acme from 2024-01-02 to 2024-12-31."}]}
+            """);
+        var extractor = new KnowledgeExtractor(
+            model,
+            0,
+            10_000,
+            "English",
+            List.of("Person", "Organization"),
+            List.of("works at"),
+            List.of(),
+            false,
+            100,
+            40,
+            null,
+            true,
+            OntologyExtractionOverlay.from(sampleOntology(), ExtractionMode.PREFER)
+        );
+
+        var relation = extractor
+            .extract(chunk("Alice works at Acme from 2024-01-02 to 2024-12-31."))
+            .relations()
+            .get(0);
+
+        assertThat(relation.validFromText()).isEqualTo("2024-01-02");
+        assertThat(relation.validToText()).isEqualTo("2024-12-31");
+        assertThat(relation.validFromQuote()).isEqualTo("2024-01-02");
+        assertThat(relation.validToQuote()).isEqualTo("2024-12-31");
+        assertThat(relation.attributes()).isEmpty();
+    }
+
+    @Test
+    void attributeGuidanceKeepsTemporalFieldsAtTheRelationshipLevel() {
+        var chatModel = new RecordingChatModel("""
+            {"entities": [], "relations": []}
+            """);
+        var ontology = new Ontology(
+            List.of(
+                new OntologyEntityType("Person", "A person", List.of(), null),
+                new OntologyEntityType("Organization", "An organization", List.of(), null)
+            ),
+            List.of(new OntologyRelationType(
+                "works at",
+                "employment",
+                List.of(new OntologyPattern("Person", "Organization")),
+                List.of(new io.github.lightrag.ontology.OntologyProperty(
+                    "role", io.github.lightrag.ontology.OntologyPropertyType.STRING, "Role", null)),
+                null
+            )),
+            null,
+            Map.of()
+        );
+        var extractor = new KnowledgeExtractor(
+            chatModel,
+            0,
+            10_000,
+            "English",
+            List.of("Person", "Organization"),
+            List.of("works at"),
+            List.of(),
+            false,
+            100,
+            40,
+            null,
+            true,
+            OntologyExtractionOverlay.from(ontology, ExtractionMode.PREFER),
+            io.github.lightrag.ontology.OntologyAttributeSchema.from(ontology)
+        );
+
+        extractor.extract(chunk("Alice works at Acme as an engineer."));
+
+        assertThat(chatModel.requests().get(0).systemPrompt())
+            .contains("never place them inside \"attributes\"")
+            .contains("Date capture reminder");
     }
 
     @Test
@@ -1242,6 +1339,7 @@ class KnowledgeExtractorTest {
             .contains("Preferred relationship keywords/types are: works at")
             .contains("Preferred Relationship Patterns:")
             .contains("Person -> Organization")
+            .contains("Date capture reminder")
             .doesNotContain("STRICT ONTOLOGY MODE");
     }
 

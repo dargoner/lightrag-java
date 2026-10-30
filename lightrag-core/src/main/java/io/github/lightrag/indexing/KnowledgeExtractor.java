@@ -96,8 +96,9 @@ public final class KnowledgeExtractor {
              - "relationship_keywords": one or more high-level relationship keywords, separated by comma and space
              - "relationship_description": concise explanation of the relationship
              - Optional "valid_from_text" / "valid_to_text": only explicit absolute dates stated for this relationship.
-             - For each supplied date, include its verbatim "valid_from_quote" / "valid_to_quote" and
-               a verbatim "evidence_quote" containing this relationship and both date quotes.
+             - Always include a verbatim "evidence_quote" proving this relationship, even when no date is stated.
+             - For each supplied date, include its verbatim "valid_from_quote" / "valid_to_quote";
+               the relationship's evidence_quote must contain every supplied date quote and its boundary qualifiers.
              - Optional "source_span": {"start": ..., "end": ...}, half-open UTF-16 offsets in this chunk.
              - Never infer fact dates from publication dates, relative expressions, metadata, or nearby unrelated facts.
                Omit date fields when the relationship has no explicit date; do not claim it is timeless.
@@ -185,6 +186,10 @@ public final class KnowledgeExtractor {
     private static final Set<String> RESERVED_RELATION_ATTRIBUTES =
         Set.of("source_entity", "target_entity", "relationship_keywords", "relationship_description", "weight",
             "valid_from_text", "valid_to_text", "valid_from_quote", "valid_to_quote", "evidence_quote", "source_span");
+    // Models asked to emit an "attributes" object sometimes nest the relationship-level temporal
+    // fields there, which would silently drop the fact's validity window. Lift them back out.
+    private static final List<String> RELATION_TEMPORAL_FIELDS = List.of(
+        "valid_from_text", "valid_to_text", "valid_from_quote", "valid_to_quote");
     private static final String ENTITY_ATTRIBUTES_OUTPUT_SHAPE =
         ",\n           \"attributes\": {\"property\": \"value\"}";
     private static final String RELATION_ATTRIBUTES_OUTPUT_SHAPE =
@@ -838,7 +843,8 @@ public final class KnowledgeExtractor {
                 continue;
             }
 
-            var bound = bindRelationAttributes(chunkId, keywords, relationNode.get("attributes"));
+            var bound = bindRelationAttributes(
+                chunkId, keywords, relationAttributesForBinding(relationNode.get("attributes")));
             attributeDiagnostics.addAll(bound.diagnostics());
             try {
                 relations.add(new ExtractedRelation(
@@ -850,10 +856,10 @@ public final class KnowledgeExtractor {
                     // weight is ignored and the storage merge re-derives growth from the source ids.
                     1.0d,
                     bound.values(),
-                    nullableText(relationNode.get("valid_from_text")),
-                    nullableText(relationNode.get("valid_to_text")),
-                    nullableText(relationNode.get("valid_from_quote")),
-                    nullableText(relationNode.get("valid_to_quote")),
+                    relationTemporalField(relationNode, "valid_from_text"),
+                    relationTemporalField(relationNode, "valid_to_text"),
+                    relationTemporalField(relationNode, "valid_from_quote"),
+                    relationTemporalField(relationNode, "valid_to_quote"),
                     nullableText(relationNode.get("evidence_quote")),
                     parseSourceSpan(relationNode.get("source_span"))
                 ));
@@ -914,7 +920,8 @@ public final class KnowledgeExtractor {
                 continue;
             }
 
-            var bound = bindRelationAttributes(chunkId, keywords, relationNode.get("attributes"));
+            var bound = bindRelationAttributes(
+                chunkId, keywords, relationAttributesForBinding(relationNode.get("attributes")));
             attributeDiagnostics.addAll(bound.diagnostics());
             relations.add(new WindowRelationCandidate(
                 sourceEntityName,
@@ -924,10 +931,10 @@ public final class KnowledgeExtractor {
                 1.0d,
                 parseSupportingChunkIndexes(relationNode.get("supportingChunkIndexes")),
                 bound.values(),
-                nullableText(relationNode.get("valid_from_text")),
-                nullableText(relationNode.get("valid_to_text")),
-                nullableText(relationNode.get("valid_from_quote")),
-                nullableText(relationNode.get("valid_to_quote")),
+                relationTemporalField(relationNode, "valid_from_text"),
+                relationTemporalField(relationNode, "valid_to_text"),
+                relationTemporalField(relationNode, "valid_from_quote"),
+                relationTemporalField(relationNode, "valid_to_quote"),
                 nullableText(relationNode.get("evidence_quote"))
             ));
         }
@@ -989,6 +996,34 @@ public final class KnowledgeExtractor {
             return new BoundAttributes(Map.of(), List.of());
         }
         return attributeBinder.bindRelation(attributeSchema, chunkId, keywords, attributesNode);
+    }
+
+    private static JsonNode relationAttributesForBinding(JsonNode attributesNode) {
+        if (attributesNode == null || !attributesNode.isObject()) {
+            return attributesNode;
+        }
+        var sanitized = OBJECT_MAPPER.createObjectNode();
+        attributesNode.fields().forEachRemaining(entry -> {
+            if (!RELATION_TEMPORAL_FIELDS.contains(entry.getKey())) {
+                sanitized.set(entry.getKey(), entry.getValue());
+            }
+        });
+        return sanitized;
+    }
+
+    private static String relationTemporalField(JsonNode relationNode, String field) {
+        String topLevel = nullableText(relationNode.get(field));
+        if (topLevel != null && !topLevel.isBlank()) {
+            return topLevel;
+        }
+        JsonNode attributes = relationNode.get("attributes");
+        if (attributes != null && attributes.isObject()) {
+            String nested = nullableText(attributes.get(field));
+            if (nested != null && !nested.isBlank()) {
+                return nested;
+            }
+        }
+        return topLevel;
     }
 
     private void forwardAttributeDiagnostics(List<UnmatchedLabel> diagnostics) {
@@ -1173,6 +1208,13 @@ public final class KnowledgeExtractor {
             }
             guidance.append("\n           Use these examples as extraction hints, but still return the JSON schema below.");
         }
+        // Long ontology guidance (types, patterns, attributes) dilutes the date bullets at the top of
+        // the relationship section; restate the requirement where the model last reads it.
+        if (!ontologyExtractionOverlay.patterns().isEmpty()
+            || hasAttributeDeclarations()
+            || !ontologyExtractionOverlay.attributeBlocks().isEmpty()) {
+            guidance.append("\n\n        - Date capture reminder: ontology guidance constrains entity and relationship labels only. When the text states an explicit absolute validity window for a relationship, you must still emit top-level \"valid_from_text\" / \"valid_to_text\" with their verbatim \"valid_from_quote\" / \"valid_to_quote\" (never inside \"attributes\"), and the relationship's evidence_quote must contain those quotes.");
+        }
         return guidance.toString();
     }
 
@@ -1203,6 +1245,7 @@ public final class KnowledgeExtractor {
         guidance.append("\n\n        Ontology Attributes:");
         guidance.append("\n           - Extract only the attributes declared below; omit any attribute the input text does not state and never invent undeclared attributes.");
         guidance.append("\n           - Emit each declared attribute inside the \"attributes\" object of the corresponding entity or relationship, using the declared value type (LIST as a JSON array, DATE as ISO 8601 yyyy-MM-dd).");
+        guidance.append("\n           - Relationship temporal fields (valid_from_text, valid_to_text, valid_from_quote, valid_to_quote, evidence_quote, source_span) are top-level relationship fields; never place them inside \"attributes\".");
         if (hasEntityAttributeDeclarations()) {
             guidance.append("\n           Entity type attribute declarations (match the entity \"type\" identity):");
             for (var entry : attributeSchema.entityTypes().entrySet()) {

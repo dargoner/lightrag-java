@@ -124,6 +124,74 @@ class TemporalAssertionValidatorTest {
         return validator.validate(relation, evidence, base, contract, null, NOW);
     }
 
+    @Test
+    void keepsAnExplicitExclusiveEndFromTheVerifiedFragment() {
+        String text = "自2026年1月1日至2026年7月1日（不含结束日），A owns B。";
+        var relation = new ExtractedRelation("A", "B", "owns", "", 1.0d, Map.of(),
+            "2026-01-01", "2026-07-01", "2026年1月1日", "2026年7月1日", text, null);
+        var located = validator.locate(text, List.of(relation)).get(relation);
+        var result = validate(relation, located);
+        assertThat(result.unsupported()).isFalse();
+        assertThat(result.time().timeUnknown()).isFalse();
+        assertThat(result.time().validTo()).isEqualTo(Instant.parse("2026-07-01T00:00:00Z"));
+    }
+
+    @Test
+    void doesNotBorrowAnExclusiveQualifierFromAnotherDateOrFragment() {
+        String fragment = "自2026年1月1日至2026年7月1日，A owns B。";
+        String text = fragment + "另有2026年8月1日（不含结束日）的期限。";
+        var relation = new ExtractedRelation("A", "B", "owns", "", 1.0d, Map.of(),
+            "2026-01-01", "2026-07-01", "2026年1月1日", "2026年7月1日", fragment, null);
+        var located = validator.locate(text, List.of(relation)).get(relation);
+        var result = validate(relation, located);
+        assertThat(result.unsupported()).isFalse();
+        assertThat(result.time().validTo()).isEqualTo(Instant.parse("2026-07-02T00:00:00Z"));
+    }
+
+    @Test
+    void acceptsAVerbatimEndDateThatIncludesItsBoundaryQualifier() {
+        String text = "自2026年2月1日起至2026年10月1日（不含结束日），A owns B。";
+        var relation = new ExtractedRelation("A", "B", "owns", "", 1.0d, Map.of(),
+            "2026年2月1日", "2026年10月1日（不含结束日）", "2026年2月1日", "2026年10月1日（不含结束日）", text, null);
+        var result = validate(relation, validator.locate(text, List.of(relation)).get(relation));
+        assertThat(result.unsupported()).isFalse();
+        assertThat(result.time().validTo()).isEqualTo(Instant.parse("2026-10-01T00:00:00Z"));
+    }
+
+    @Test
+    void acceptsVerbatimDateQuotesWrappedInSentenceDecorations() {
+        String text = "自2026年1月1日起，A owns B。";
+        var relation = new ExtractedRelation("A", "B", "owns", "", 1.0d, Map.of(),
+            "2026年1月1日", null, "自2026年1月1日起", null, text, null);
+        var result = validate(relation, validator.locate(text, List.of(relation)).get(relation));
+        assertThat(result.unsupported()).isFalse();
+        assertThat(result.time().timeUnknown()).isFalse();
+        assertThat(result.time().validFrom()).isEqualTo(Instant.parse("2026-01-01T00:00:00Z"));
+    }
+
+    @Test
+    void keepsAnExclusiveEndThatLivesInsideTheVerbatimEndQuote() {
+        String text = "自2025年1月1日起至2026年1月1日（不含结束日），A owns B。";
+        var relation = new ExtractedRelation("A", "B", "owns", "", 1.0d, Map.of(),
+            "2025年1月1日", "2026年1月1日",
+            "自2025年1月1日起", "至2026年1月1日（不含结束日）", text, null);
+        var result = validate(relation, validator.locate(text, List.of(relation)).get(relation));
+        assertThat(result.unsupported()).isFalse();
+        assertThat(result.time().timeUnknown()).isFalse();
+        assertThat(result.time().validFrom()).isEqualTo(Instant.parse("2025-01-01T00:00:00Z"));
+        assertThat(result.time().validTo()).isEqualTo(Instant.parse("2026-01-01T00:00:00Z"));
+    }
+
+    @Test
+    void doesNotTrustAnExclusiveQualifierInventedByTheModel() {
+        String text = "自2026年2月1日起至2026年10月1日，A owns B。";
+        var relation = new ExtractedRelation("A", "B", "owns", "", 1.0d, Map.of(),
+            "2026年2月1日", "2026年10月1日 (exclusive)", "2026年2月1日", "2026年10月1日", text, null);
+        var result = validate(relation, validator.locate(text, List.of(relation)).get(relation));
+        assertThat(result.unsupported()).isTrue();
+        assertThat(result.time().timeUnknown()).isTrue();
+    }
+
     private static ExtractedRelation dated(String value, String quote, String fragment, Span span) {
         return new ExtractedRelation("A", "B", "owns", "", 1.0d, Map.of(), value, null,
             quote, null, fragment, span);

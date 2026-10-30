@@ -17,9 +17,16 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /** Binds fact dates to one unambiguous original-text fragment, without storage reads. */
 final class TemporalAssertionValidator {
+    private static final Pattern EXCLUSIVE_END_QUALIFIER = Pattern.compile(
+        "^\\s*(?:[（(]\\s*(?:不含(?:结束日|截止日|当日|该日)?|exclusive|excluding\\s+(?:the\\s+)?end\\s+date)\\s*[）)]|之前|以前|前)",
+        Pattern.CASE_INSENSITIVE);
+    private static final Pattern EXCLUSIVE_END_SUFFIX = Pattern.compile(
+        "(?:[（(]\\s*(?:不含(?:结束日|截止日|当日|该日)?|exclusive|excluding\\s+(?:the\\s+)?end\\s+date)\\s*[）)]|之前|以前|前)\\s*$",
+        Pattern.CASE_INSENSITIVE);
     private final TimeNormalizer normalizer = new TimeNormalizer();
 
     Map<ExtractedRelation, LocatedEvidence> locate(String text, List<ExtractedRelation> relations) {
@@ -81,10 +88,12 @@ final class TemporalAssertionValidator {
             && supportedDate(relation.validFromText(), relation.validFromQuote(), evidence.quote())
             && supportedDate(relation.validToText(), relation.validToQuote(), evidence.quote());
         if (supported) {
+            String end = retainEndQualifier(relation.validToText(), relation.validToQuote(), evidence.quote());
+            String endQuote = retainEndQualifier(relation.validToQuote(), relation.validToQuote(), evidence.quote());
             NormalizedTime proposed = normalize(base, contract, snapshot, now,
-                relation.validFromText(), relation.validToText());
+                relation.validFromText(), end);
             NormalizedTime quoted = normalize(base, contract, snapshot, now,
-                relation.validFromQuote(), relation.validToQuote());
+                relation.validFromQuote(), endQuote);
             if (!proposed.timeUnknown() && Objects.equals(proposed.textValidFrom(), quoted.textValidFrom())
                 && Objects.equals(proposed.textValidTo(), quoted.textValidTo())) {
                 return new Result(proposed, false);
@@ -92,6 +101,26 @@ final class TemporalAssertionValidator {
         }
         // The base has no raw dates: unsupported input cannot be parsed again downstream.
         return new Result(normalizer.normalize(base, contract, snapshot, now), true);
+    }
+
+    private static String retainEndQualifier(String value, String quote, String fragment) {
+        if (!present(value) || EXCLUSIVE_END_SUFFIX.matcher(value).find()) {
+            return value;
+        }
+        if (!present(quote)) {
+            return value;
+        }
+        // The verbatim date quote may carry the boundary qualifier itself, e.g. "至2026年7月1日（不含结束日）".
+        if (EXCLUSIVE_END_SUFFIX.matcher(quote).find()) {
+            return value + " (exclusive)";
+        }
+        int offset = fragment.indexOf(quote);
+        if (offset < 0 || fragment.indexOf(quote, offset + quote.length()) >= 0) {
+            return value;
+        }
+        // Only the qualifier immediately following the verified end-date quote belongs to this bound.
+        var qualifier = EXCLUSIVE_END_QUALIFIER.matcher(fragment.substring(offset + quote.length()));
+        return qualifier.find() ? value + " (exclusive)" : value;
     }
 
     private NormalizedTime normalize(ExtractedAssertion base, AssertionExtractionContract contract,
@@ -112,7 +141,11 @@ final class TemporalAssertionValidator {
     }
 
     private static boolean absoluteDate(String value) {
-        String text = value.strip().replaceAll("\\s+", "");
+        String text = TimeNormalizer.stripEndBoundaryQualifier(value)
+            .replaceAll("\\s+", "")
+            // 引号是原文片段，日期两侧允许出现“自…起/至…”等语句性装饰，日期本身仍须是绝对表达。
+            .replaceFirst("^(?:自|从|于|在|截至|截止至|截止|至|到)", "")
+            .replaceFirst("(?:起|为止|止)$", "");
         if (text.matches("\\d{4}年")) {
             text = text.substring(0, 4);
         }

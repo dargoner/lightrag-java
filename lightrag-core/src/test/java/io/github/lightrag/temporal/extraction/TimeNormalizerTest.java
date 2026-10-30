@@ -70,6 +70,28 @@ class TimeNormalizerTest {
     }
 
     @Test
+    void honorsExplicitExclusiveEndForSeparateBoundsAndRanges() {
+        for (String to : List.of("2026年7月1日（不含结束日）", "2026-07-01 (exclusive)", "2026年7月1日之前")) {
+            NormalizedTime time = normalizer.normalize(
+                assertion("works_for", "2026-01-01", to), contract(), null, RECORDED_AT
+            );
+            assertThat(time.validTo()).isEqualTo(Instant.parse("2026-06-30T16:00:00Z"));
+            assertThat(time.textValidTo()).isEqualTo(time.validTo());
+            assertThat(time.timeUnknown()).isFalse();
+        }
+        NormalizedTime range = normalizer.normalize(
+            assertion("works_for", "2026年1月1日至2026年7月1日（不含结束日）", null),
+            contract(), null, RECORDED_AT
+        );
+        assertThat(range.validTo()).isEqualTo(Instant.parse("2026-06-30T16:00:00Z"));
+        NormalizedTime offset = normalizer.normalize(
+            assertion("works_for", "2026-01-01T00:00:00+08:00", "2026-07-01T03:00:00+08:00 (exclusive)"),
+            contract(), null, RECORDED_AT
+        );
+        assertThat(offset.validTo()).isEqualTo(Instant.parse("2026-06-30T19:00:00Z"));
+    }
+
+    @Test
     void normalizesIsoMonthAndYearPrecision() {
         NormalizedTime month = normalizer.normalize(
             assertion("works_for", "2024-01", null), contract(), null, RECORDED_AT

@@ -41,6 +41,10 @@ public final class TimeNormalizer {
     );
     private static final Pattern RANGE_SEPARATOR = Pattern.compile("至|到|~|～|—|–");
     private static final String DEFAULT_ZONE = "UTC";
+    private static final Pattern EXCLUSIVE_END = Pattern.compile(
+        "(?:[（(]\\s*(?:不含(?:结束日|截止日|当日|该日)?|exclusive|excluding\\s+(?:the\\s+)?end\\s+date)\\s*[）)]|之前|以前|前)\\s*$",
+        Pattern.CASE_INSENSITIVE
+    );
 
     public NormalizedTime normalize(
         ExtractedAssertion assertion,
@@ -293,7 +297,7 @@ public final class TimeNormalizer {
                 precision = start.precision();
                 if (matches.size() > 1 && hasRangeSeparator(fromText)) {
                     DateMatch end = matches.get(1);
-                    to = end.end();
+                    to = EXCLUSIVE_END.matcher(fromText).find() ? end.start() : end.end();
                     textTo = to;
                     precision = TemporalIntervals.earlierPrecision(precision, end.precision());
                 }
@@ -320,7 +324,7 @@ public final class TimeNormalizer {
                 unknown = true;
             } else {
                 DateMatch end = matches.get(0);
-                to = end.end();
+                to = EXCLUSIVE_END.matcher(toText).find() ? end.start() : end.end();
                 textTo = to;
                 precision = precision == TimePrecision.UNKNOWN
                     ? end.precision()
@@ -360,6 +364,7 @@ public final class TimeNormalizer {
     }
 
     private static List<DateMatch> findMatches(String text, ZoneId zone) {
+        text = stripEndBoundaryQualifier(text);
         if (text.strip().matches("\\d{4}-\\d{2}-\\d{2}T.*")) {
             try {
                 Instant instant = java.time.OffsetDateTime.parse(text.strip()).toInstant();
@@ -397,6 +402,11 @@ public final class TimeNormalizer {
             }
         }
         return matches;
+    }
+
+    /** Removes only a supported trailing end-bound qualifier before parsing the absolute date. */
+    public static String stripEndBoundaryQualifier(String text) {
+        return EXCLUSIVE_END.matcher(text).replaceFirst("").strip();
     }
 
     private static DateMatch buildIso(Matcher matcher, ZoneId zone) {
