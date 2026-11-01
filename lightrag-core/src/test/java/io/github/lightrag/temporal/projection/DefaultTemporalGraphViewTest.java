@@ -343,6 +343,34 @@ class DefaultTemporalGraphViewTest {
     }
 
     @Test
+    void unknownEdgeHistoryProbeUsesAMillisecondRepresentableCutoff() {
+        InMemoryAssertionStore millisStore = new InMemoryAssertionStore() {
+            @Override
+            public synchronized AssertionPage findByEdge(
+                String workspaceId,
+                String edgeId,
+                AssertionQuery query,
+                AssertionCursor cursor,
+                int limit
+            ) {
+                if (query.knownAsOf() != null) {
+                    // Relational stores bind every instant as epoch millis; Instant.MAX overflows.
+                    query.knownAsOf().toEpochMilli();
+                }
+                return super.findByEdge(workspaceId, edgeId, query, cursor, limit);
+            }
+        };
+        DefaultTemporalGraphView millisView = new DefaultTemporalGraphView(projections, millisStore);
+        TemporalQuerySpec currentValidity = TemporalQuerySpec.builder()
+            .timeAxis(TimeAxis.VALID)
+            .includeSuperseded(true)
+            .build();
+
+        assertThat(millisView.edgeView(WS, "rel-0123456789abcdef0123456789abcdef", currentValidity))
+            .isEmpty();
+    }
+
+    @Test
     void provisionOnlyRepealEndsOnlyTheLinkedAssertion() {
         InMemoryDocumentValidityStore documents = new InMemoryDocumentValidityStore();
         documents.appendEvent(documentEvent(WS, "doc-1", "doc-publish", DocumentEventType.PUBLISH,

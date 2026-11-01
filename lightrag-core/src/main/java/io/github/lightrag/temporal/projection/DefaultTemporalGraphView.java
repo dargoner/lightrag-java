@@ -59,6 +59,12 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
     private static final int TRAVERSAL_PAGE_SIZE = 500;
     private static final int MAX_EVENTS = 10_000;
     private static final int MAX_DOCUMENTS = 100_000;
+    /**
+     * Open-ended cutoff for "does this edge have any assertion at all". It must stay representable
+     * as epoch milliseconds because assertion stores bind instants that way; {@link Instant#MAX}
+     * overflows that conversion and fails the read instead of matching every row.
+     */
+    private static final Instant OPEN_ENDED = Instant.ofEpochMilli(Long.MAX_VALUE);
 
     private final RelationProjectionStore projectionStore;
     private final RelationAssertionStore assertionStore;
@@ -1557,7 +1563,7 @@ public final class DefaultTemporalGraphView implements TemporalGraphView {
      * whether the edge is visible; a query pinned before ingestion must not resurrect a projection.
      */
     private boolean hasAssertionHistory(String workspaceId, String edgeId) {
-        AssertionQuery query = new AssertionQuery(Instant.MAX, true, null, Set.of(), null, null, true);
+        AssertionQuery query = new AssertionQuery(OPEN_ENDED, true, null, Set.of(), null, null, true);
         AssertionPage page = assertionStore.findByEdge(
             workspaceId, edgeId, query, AssertionCursor.start(), 1
         );
