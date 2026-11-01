@@ -1300,6 +1300,8 @@ class KnowledgeExtractorTest {
             .contains("Person, Organization")
             .contains("Do not use a fallback type")
             .contains("Allowed relationship keywords/types are: works at")
+            .contains("Relationship type selection: when several allowed types could apply")
+            .contains("never replace a specific allowed type with a broader generic keyword")
             .doesNotContain("Other, Unknown")
             .doesNotContain("PREFER ONTOLOGY MODE");
     }
@@ -1337,9 +1339,15 @@ class KnowledgeExtractorTest {
             .contains("PREFER ONTOLOGY MODE")
             .contains("If none of the provided entity types apply, use \"Other\"")
             .contains("Preferred relationship keywords/types are: works at")
+            .contains("Relationship type selection: when several preferred types could apply")
+            .contains("most specific one supported by the evidence")
+            .contains("Relationship type meanings")
+            .contains("works at means: employment")
             .contains("Preferred Relationship Patterns:")
             .contains("Person -> Organization")
             .contains("Date capture reminder")
+            .contains("declared labels take precedence over the general high-level keyword guidance")
+            .doesNotContain("must act like high-level relationship keywords, not a database-specific edge label")
             .doesNotContain("STRICT ONTOLOGY MODE");
     }
 
@@ -1375,10 +1383,46 @@ class KnowledgeExtractorTest {
         assertThat(prompt)
             .contains("If none of the provided entity types apply, use \"Other\"")
             .contains("Common relationship keywords/types (soft guidance): works at")
+            .contains("must act like high-level relationship keywords, not a database-specific edge label")
+            .doesNotContain("Relationship type selection:")
+            .doesNotContain("Relationship type meanings")
             .doesNotContain("STRICT ONTOLOGY MODE")
             .doesNotContain("PREFER ONTOLOGY MODE")
             .doesNotContain("Ontology Relationship Patterns:")
             .doesNotContain("Preferred Relationship Patterns:");
+    }
+
+    @Test
+    void extractorWithoutOntologyKeepsHighLevelRelationshipKeywordRule() {
+        var chatModel = new RecordingChatModel("""
+            {
+              "entities": [],
+              "relations": []
+            }
+            """);
+        var extractor = new KnowledgeExtractor(
+            chatModel,
+            0,
+            10_000,
+            "English",
+            List.of("Person", "Organization"),
+            List.of(),
+            List.of(),
+            false,
+            100,
+            40,
+            null,
+            true
+        );
+
+        extractor.extract(chunk("Alice works at Acme"));
+
+        var prompt = chatModel.requests().get(0).systemPrompt();
+        assertThat(prompt)
+            .contains("must act like high-level relationship keywords, not a database-specific edge label")
+            .doesNotContain("declared relationship types listed below")
+            .doesNotContain("Relationship type selection:")
+            .doesNotContain("Relationship type meanings");
     }
 
     private static Ontology sampleOntology() {

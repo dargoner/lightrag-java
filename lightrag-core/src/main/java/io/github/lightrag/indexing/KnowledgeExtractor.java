@@ -102,7 +102,7 @@ public final class KnowledgeExtractor {
              - Optional "source_span": {"start": ..., "end": ...}, half-open UTF-16 offsets in this chunk.
              - Never infer fact dates from publication dates, relative expressions, metadata, or nearby unrelated facts.
                Omit date fields when the relationship has no explicit date; do not claim it is timeless.
-           - The "relationship_keywords" field must act like high-level relationship keywords, not a database-specific edge label.
+           %9$s
 %2$s
 
         3. Output Rules:
@@ -1112,8 +1112,21 @@ public final class KnowledgeExtractor {
             entityExtractMaxRecords,
             entityExtractMaxEntities,
             hasEntityAttributeDeclarations() ? ENTITY_ATTRIBUTES_OUTPUT_SHAPE : "",
-            hasRelationAttributeDeclarations() ? RELATION_ATTRIBUTES_OUTPUT_SHAPE : ""
+            hasRelationAttributeDeclarations() ? RELATION_ATTRIBUTES_OUTPUT_SHAPE : "",
+            renderRelationshipKeywordPolicy()
         );
+    }
+
+    /**
+     * Declared ontology labels take precedence over the generic "high-level keyword" rule;
+     * stating both without this switch makes the model answer with broad verbs.
+     */
+    private String renderRelationshipKeywordPolicy() {
+        if (!relationTypes.isEmpty() && ontologyExtractionOverlay.mode() != ExtractionMode.OPEN) {
+            return "- Relationship keywords must use the declared relationship types listed below when the text supports them;"
+                + " those declared labels take precedence over the general high-level keyword guidance.";
+        }
+        return "- The \"relationship_keywords\" field must act like high-level relationship keywords, not a database-specific edge label.";
     }
 
     private List<String> entityTypesForPrompt() {
@@ -1149,14 +1162,25 @@ public final class KnowledgeExtractor {
                 guidance.append("\n           - Allowed relationship keywords/types are: ")
                     .append(String.join(", ", relationTypes))
                     .append(". Select relationship_keywords from this list and skip relationships that do not fit.");
+                guidance.append("\n           - Relationship type selection: when several allowed types could apply, use the exact label of the most specific one supported by the evidence; never replace a specific allowed type with a broader generic keyword.");
             } else if (mode == ExtractionMode.PREFER) {
                 guidance.append("\n           - Preferred relationship keywords/types are: ")
                     .append(String.join(", ", relationTypes))
                     .append(". Prefer these keywords when they fit, but you may still use an unknown keyword if the text clearly supports it.");
+                guidance.append("\n           - Relationship type selection: when several preferred types could apply, use the exact label of the most specific one supported by the evidence; do not downgrade to a broader generic keyword, and use an unknown keyword only when no preferred type is supported.");
             } else {
                 guidance.append("\n           - Common relationship keywords/types (soft guidance): ")
                     .append(String.join(", ", relationTypes))
                     .append(". You may use any relationship keyword clearly supported by the text.");
+            }
+        }
+        if (mode != ExtractionMode.OPEN && !ontologyExtractionOverlay.relationTypeDescriptions().isEmpty()) {
+            guidance.append("\n           - Relationship type meanings (use them to choose the most specific applicable type):");
+            for (var entry : ontologyExtractionOverlay.relationTypeDescriptions().entrySet()) {
+                guidance.append("\n             - ")
+                    .append(entry.getKey())
+                    .append(" means: ")
+                    .append(entry.getValue());
             }
         }
         if (mode != ExtractionMode.OPEN && !ontologyExtractionOverlay.patterns().isEmpty()) {
@@ -1212,7 +1236,9 @@ public final class KnowledgeExtractor {
         // the relationship section; restate the requirement where the model last reads it.
         if (!ontologyExtractionOverlay.patterns().isEmpty()
             || hasAttributeDeclarations()
-            || !ontologyExtractionOverlay.attributeBlocks().isEmpty()) {
+            || !ontologyExtractionOverlay.attributeBlocks().isEmpty()
+            || (mode != ExtractionMode.OPEN
+                && !ontologyExtractionOverlay.relationTypeDescriptions().isEmpty())) {
             guidance.append("\n\n        - Date capture reminder: ontology guidance constrains entity and relationship labels only. When the text states an explicit absolute validity window for a relationship, you must still emit top-level \"valid_from_text\" / \"valid_to_text\" with their verbatim \"valid_from_quote\" / \"valid_to_quote\" (never inside \"attributes\"), and the relationship's evidence_quote must contain those quotes.");
         }
         return guidance.toString();

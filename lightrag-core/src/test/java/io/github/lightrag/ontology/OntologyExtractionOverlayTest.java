@@ -67,7 +67,7 @@ class OntologyExtractionOverlayTest {
     }
 
     @Test
-    void fromOntologyIgnoresTypesWithoutPatternsOrProperties() {
+    void fromOntologyIgnoresTypesWithoutPatternsOrPropertiesForPatternsAndAttributes() {
         var person = new OntologyEntityType("Person", "A person", List.of(), null);
         var rel = new OntologyRelationType("related to", "Vague relation", List.of(), List.of(), null);
         var ontology = new Ontology(List.of(person), List.of(rel), null, Map.of());
@@ -76,6 +76,59 @@ class OntologyExtractionOverlayTest {
 
         assertThat(overlay.patterns()).isEmpty();
         assertThat(overlay.attributeBlocks()).isEmpty();
+        assertThat(overlay.relationTypeDescriptions()).containsExactly(Map.entry("related to", "Vague relation"));
+    }
+
+    @Test
+    void fromOntologyCarriesRelationTypeDescriptions() {
+        var worksAt = new OntologyRelationType(
+            "works at",
+            "Employment relation between a person and an organization",
+            List.of(new OntologyPattern("Person", "Organization")),
+            List.of(),
+            null
+        );
+        var contains = new OntologyRelationType("contains", " ", List.of(), List.of(), null);
+        var ontology = new Ontology(List.of(), List.of(worksAt, contains), null, Map.of());
+
+        var overlay = OntologyExtractionOverlay.from(ontology);
+
+        assertThat(overlay.relationTypeDescriptions())
+            .containsExactly(Map.entry(
+                "works at",
+                "Employment relation between a person and an organization"
+            ));
+    }
+
+    @Test
+    void legacyConstructorLeavesRelationTypeDescriptionsEmpty() {
+        var overlay = new OntologyExtractionOverlay(Map.of(), Map.of(), ExtractionMode.STRICT);
+
+        assertThat(overlay.relationTypeDescriptions()).isEmpty();
+        assertThat(overlay.mode()).isEqualTo(ExtractionMode.STRICT);
+    }
+
+    @Test
+    void withModeKeepsRelationTypeDescriptions() {
+        var overlay = new OntologyExtractionOverlay(
+            Map.of(),
+            Map.of(),
+            Map.of("works at", "employment"),
+            ExtractionMode.PREFER
+        ).withMode(ExtractionMode.STRICT);
+
+        assertThat(overlay.relationTypeDescriptions()).containsEntry("works at", "employment");
+        assertThat(overlay.mode()).isEqualTo(ExtractionMode.STRICT);
+    }
+
+    @Test
+    void nullRelationTypeDescriptionsNormalizeToEmptyMap() {
+        var overlay = new OntologyExtractionOverlay(null, null, null, null);
+
+        assertThat(overlay.relationTypeDescriptions()).isEmpty();
+        assertThat(overlay.patterns()).isEmpty();
+        assertThat(overlay.attributeBlocks()).isEmpty();
+        assertThat(overlay.mode()).isEqualTo(ExtractionMode.PREFER);
     }
 
     @Test

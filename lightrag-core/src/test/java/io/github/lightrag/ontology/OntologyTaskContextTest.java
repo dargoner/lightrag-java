@@ -243,11 +243,25 @@ class OntologyTaskContextTest {
         assertThat(restored.graphExtractionOptions()).isEqualTo(options);
         assertThat(restored.dropOnUnknownKeyword()).isTrue();
         assertThat(restored.overlay()).isEqualTo(overlay);
+        assertThat(restored.overlay().relationTypeDescriptions()).containsEntry("works at", "employment");
         assertThat(restored.ontology().entityTypes())
             .extracting(OntologyEntityType::identityId)
             .containsExactlyInAnyOrderElementsOf(
                 ontology.entityTypes().stream().map(OntologyEntityType::identityId).toList()
             );
         assertThat(restored.fingerprint()).isEqualTo(context.fingerprint());
+    }
+
+    @Test
+    void readContextAcceptsSnapshotWithoutRelationTypeDescriptions() {
+        var legacyJson = OntologyJsonCodec.writeContext(
+            new OntologyTaskContext(GraphExtractionOptions.defaults(), null, null, true));
+
+        assertThat(legacyJson).doesNotContain("relationTypeDescriptions");
+
+        var restored = OntologyJsonCodec.readContext(legacyJson);
+
+        assertThat(restored.overlay().relationTypeDescriptions()).isEmpty();
+        assertThat(OntologyJsonCodec.writeContext(restored)).isEqualTo(legacyJson);
     }
 }
