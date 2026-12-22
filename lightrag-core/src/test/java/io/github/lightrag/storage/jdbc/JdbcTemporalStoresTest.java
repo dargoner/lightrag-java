@@ -1,4 +1,4 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @Testcontainers
-class MySqlTemporalStoresTest extends TemporalJdbcStoresContractTest {
+class JdbcTemporalStoresTest extends TemporalJdbcStoresContractTest {
 
     @Container
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>(DockerImageName.parse("mysql:8.4"));
@@ -48,11 +48,11 @@ class MySqlTemporalStoresTest extends TemporalJdbcStoresContractTest {
             dataSource = newDataSource(config);
             new MySqlSchemaManager(dataSource, config).bootstrap();
             stores = new Stores(
-                new MySqlRelationAssertionStore(dataSource, config),
-                new MySqlDocumentValidityStore(dataSource, config),
-                new MySqlRelationProjectionOutbox(dataSource, config),
-                new MySqlRelationProjectionStore(dataSource, config),
-                new MySqlSourceReplacementStore(dataSource, config)
+                new JdbcRelationAssertionStore(dataSource, config),
+                new JdbcDocumentValidityStore(dataSource, config),
+                new JdbcRelationProjectionOutbox(dataSource, config),
+                new JdbcRelationProjectionStore(dataSource, config),
+                new JdbcSourceReplacementStore(dataSource, config)
             );
         }
         return stores;
@@ -105,14 +105,14 @@ class MySqlTemporalStoresTest extends TemporalJdbcStoresContractTest {
         sharedStores();
         var workspace = newWorkspace();
         var edgeId = "edge-race";
-        var seedStore = new MySqlRelationProjectionStore(dataSource, config);
+        var seedStore = new JdbcRelationProjectionStore(dataSource, config);
         assertThat(seedStore.saveIfNewer(projection(workspace, edgeId, 5, 10)).accepted()).isTrue();
 
         try (var connection = dataSource.getConnection()) {
             // The blinded read simulates the loser of an absent-row race: its pre-read sees
             // nothing, the INSERT hits the primary key, and only the re-read can tell it lost.
-            var racing = new MySqlRelationProjectionStore(
-                MySqlJdbcConnectionAccess.forConnection(blindFirstForUpdateRead(connection)),
+            var racing = new JdbcRelationProjectionStore(
+                JdbcConnectionAccess.forConnection(blindFirstForUpdateRead(connection)),
                 config
             );
             var result = racing.saveIfNewer(projection(workspace, edgeId, 5, 10));
@@ -128,12 +128,12 @@ class MySqlTemporalStoresTest extends TemporalJdbcStoresContractTest {
         sharedStores();
         var workspace = newWorkspace();
         var edgeId = "edge-race-tombstone";
-        var seedStore = new MySqlRelationProjectionStore(dataSource, config);
+        var seedStore = new JdbcRelationProjectionStore(dataSource, config);
         seedStore.delete(workspace, edgeId, 10L, 5L, Instant.parse("2024-03-01T00:00:00Z"));
 
         try (var connection = dataSource.getConnection()) {
-            var racing = new MySqlRelationProjectionStore(
-                MySqlJdbcConnectionAccess.forConnection(blindFirstForUpdateRead(connection)),
+            var racing = new JdbcRelationProjectionStore(
+                JdbcConnectionAccess.forConnection(blindFirstForUpdateRead(connection)),
                 config
             );
             var result = racing.saveIfNewer(projection(workspace, edgeId, 5, 10));
@@ -186,7 +186,7 @@ class MySqlTemporalStoresTest extends TemporalJdbcStoresContractTest {
             }
 
             // The upgraded outbox carries the obligation end to end.
-            var outbox = new MySqlRelationProjectionOutbox(upgradeDataSource, upgradeConfig);
+            var outbox = new JdbcRelationProjectionOutbox(upgradeDataSource, upgradeConfig);
             var workspace = newWorkspace();
             outbox.enqueue(projectionEvent(workspace, "ev-1", "edge-1", 1));
             assertThat(outbox.markProjectionUncertain(workspace, "ev-1")).isTrue();
@@ -275,7 +275,7 @@ class MySqlTemporalStoresTest extends TemporalJdbcStoresContractTest {
     private static Connection blindFirstForUpdateRead(Connection delegate) {
         var reads = new AtomicInteger();
         return (Connection) Proxy.newProxyInstance(
-            MySqlTemporalStoresTest.class.getClassLoader(),
+            JdbcTemporalStoresTest.class.getClassLoader(),
             new Class<?>[] {Connection.class},
             (proxy, method, args) -> {
                 if ("prepareStatement".equals(method.getName())
@@ -294,7 +294,7 @@ class MySqlTemporalStoresTest extends TemporalJdbcStoresContractTest {
 
     private static PreparedStatement blindFirstRead(PreparedStatement delegate, AtomicInteger reads) {
         return (PreparedStatement) Proxy.newProxyInstance(
-            MySqlTemporalStoresTest.class.getClassLoader(),
+            JdbcTemporalStoresTest.class.getClassLoader(),
             new Class<?>[] {PreparedStatement.class},
             (proxy, method, args) -> {
                 if ("executeQuery".equals(method.getName()) && reads.getAndIncrement() == 0) {
@@ -307,7 +307,7 @@ class MySqlTemporalStoresTest extends TemporalJdbcStoresContractTest {
 
     private static ResultSet emptyResultSet() {
         return (ResultSet) Proxy.newProxyInstance(
-            MySqlTemporalStoresTest.class.getClassLoader(),
+            JdbcTemporalStoresTest.class.getClassLoader(),
             new Class<?>[] {ResultSet.class},
             (proxy, method, args) -> switch (method.getName()) {
                 case "next" -> false;

@@ -8,9 +8,9 @@ import io.github.lightrag.storage.milvus.MilvusSdkClientAdapter;
 import io.github.lightrag.storage.milvus.MilvusVectorStorageAdapter;
 import io.github.lightrag.storage.milvus.MilvusVectorConfig;
 import io.github.lightrag.storage.milvus.MilvusVectorStore;
-import io.github.lightrag.storage.mysql.MySqlMilvusNeo4jStorageProvider;
+import io.github.lightrag.storage.jdbc.JdbcMilvusNeo4jStorageProvider;
 import io.github.lightrag.storage.neo4j.Neo4jGraphStorageAdapter;
-import io.github.lightrag.storage.mysql.MySqlStorageConfig;
+import io.github.lightrag.storage.jdbc.MySqlStorageConfig;
 import io.github.lightrag.storage.neo4j.PostgresNeo4jStorageProvider;
 import io.github.lightrag.storage.neo4j.WorkspaceScopedNeo4jGraphStore;
 import io.github.lightrag.storage.postgres.PostgresMilvusNeo4jStorageProvider;
@@ -72,15 +72,15 @@ class StorageInjectionApiTest {
             GraphStorageAdapter.class,
             VectorStorageAdapter.class
         )).isNotNull();
-        assertThat(MySqlMilvusNeo4jStorageProvider.class.getConstructor(
+        assertThat(JdbcMilvusNeo4jStorageProvider.class.getConstructor(
             DataSource.class,
             MySqlStorageConfig.class,
             SnapshotStore.class,
             WorkspaceScope.class,
-            MySqlMilvusNeo4jStorageProvider.GraphProjection.class,
-            MySqlMilvusNeo4jStorageProvider.VectorProjection.class
+            JdbcMilvusNeo4jStorageProvider.GraphProjection.class,
+            JdbcMilvusNeo4jStorageProvider.VectorProjection.class
         )).isNotNull();
-        assertThat(MySqlMilvusNeo4jStorageProvider.class.getConstructor(
+        assertThat(JdbcMilvusNeo4jStorageProvider.class.getConstructor(
             DataSource.class,
             MySqlStorageConfig.class,
             SnapshotStore.class,

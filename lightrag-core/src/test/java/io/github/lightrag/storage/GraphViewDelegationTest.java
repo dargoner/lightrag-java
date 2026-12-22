@@ -28,7 +28,7 @@ class GraphViewDelegationTest {
         var wrappers = List.of(
             Neo4jGraphStore.class,
             Class.forName("io.github.lightrag.storage.postgres.PostgresStorageProvider$LockedGraphStore"),
-            Class.forName("io.github.lightrag.storage.mysql.MySqlMilvusNeo4jStorageProvider$LockedGraphStore"),
+            Class.forName("io.github.lightrag.storage.jdbc.JdbcMilvusNeo4jStorageProvider$LockedGraphStore"),
             Class.forName("io.github.lightrag.storage.postgres.PostgresMilvusNeo4jStorageProvider$MirroringGraphStore"),
             Class.forName("io.github.lightrag.storage.neo4j.PostgresNeo4jStorageProvider$MirroringGraphStore"),
             Class.forName("io.github.lightrag.storage.neo4j.Neo4jGraphStorageAdapter$WorkspaceStoreProjection")
@@ -58,7 +58,7 @@ class GraphViewDelegationTest {
         // Only wrappers that can front an AGE or workspace-scoped Neo4j store: PostgresStorageProvider
         // wraps the jsonb store, which has no native search.
         var wrappers = List.of(
-            Class.forName("io.github.lightrag.storage.mysql.MySqlMilvusNeo4jStorageProvider$LockedGraphStore"),
+            Class.forName("io.github.lightrag.storage.jdbc.JdbcMilvusNeo4jStorageProvider$LockedGraphStore"),
             Class.forName("io.github.lightrag.storage.postgres.PostgresMilvusNeo4jStorageProvider$MirroringGraphStore"),
             Class.forName("io.github.lightrag.storage.neo4j.PostgresNeo4jStorageProvider$MirroringGraphStore"),
             Class.forName("io.github.lightrag.storage.neo4j.Neo4jGraphStorageAdapter$WorkspaceStoreProjection")

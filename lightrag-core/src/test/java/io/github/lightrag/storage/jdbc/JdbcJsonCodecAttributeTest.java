@@ -1,4 +1,4 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
 import io.github.lightrag.storage.DocumentGraphSnapshotStore;
 import org.junit.jupiter.api.Test;
@@ -8,7 +8,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-class MySqlJsonCodecAttributeTest {
+class JdbcJsonCodecAttributeTest {
     @Test
     void extractedRecordsCarryAttributesAndOmitEmptyOnes() {
         var entities = List.of(
@@ -35,14 +35,14 @@ class MySqlJsonCodecAttributeTest {
             Map.of("since", 2020L)
         ));
 
-        var entityJson = MySqlJsonCodec.writeExtractedEntityList(entities);
-        var relationJson = MySqlJsonCodec.writeExtractedRelationList(relations);
+        var entityJson = JdbcJsonCodec.writeExtractedEntityList(entities);
+        var relationJson = JdbcJsonCodec.writeExtractedRelationList(relations);
 
         assertThat(entityJson).contains("\"attributes\":{\"Age\":33}");
         assertThat(entityJson).doesNotContain("\"attributes\":{}");
         assertThat(relationJson).contains("\"attributes\":{\"since\":2020}");
-        assertThat(MySqlJsonCodec.readExtractedEntityList(entityJson)).isEqualTo(entities);
-        assertThat(MySqlJsonCodec.readExtractedRelationList(relationJson)).isEqualTo(relations);
+        assertThat(JdbcJsonCodec.readExtractedEntityList(entityJson)).isEqualTo(entities);
+        assertThat(JdbcJsonCodec.readExtractedRelationList(relationJson)).isEqualTo(relations);
     }
 
     @Test
@@ -53,9 +53,9 @@ class MySqlJsonCodecAttributeTest {
               "description":"Collaboration","weight":0.8}]
             """;
 
-        assertThat(MySqlJsonCodec.readExtractedEntityList(legacyEntities)).singleElement()
+        assertThat(JdbcJsonCodec.readExtractedEntityList(legacyEntities)).singleElement()
             .satisfies(entity -> assertThat(entity.attributes()).isEmpty());
-        assertThat(MySqlJsonCodec.readExtractedRelationList(legacyRelations)).singleElement()
+        assertThat(JdbcJsonCodec.readExtractedRelationList(legacyRelations)).singleElement()
             .satisfies(relation -> assertThat(relation.attributes()).isEmpty());
     }
 }

@@ -9,8 +9,8 @@ import io.github.lightrag.storage.WorkspaceStorageProvider;
 import io.github.lightrag.storage.arcadedb.ArcadeDbConfig;
 import io.github.lightrag.storage.arcadedb.ArcadeStorageProvider;
 import io.github.lightrag.storage.milvus.MilvusVectorConfig;
-import io.github.lightrag.storage.mysql.MySqlMilvusNeo4jStorageProvider;
-import io.github.lightrag.storage.mysql.MySqlStorageConfig;
+import io.github.lightrag.storage.jdbc.JdbcMilvusNeo4jStorageProvider;
+import io.github.lightrag.storage.jdbc.MySqlStorageConfig;
 import io.github.lightrag.storage.neo4j.Neo4jGraphConfig;
 import io.github.lightrag.storage.neo4j.PostgresNeo4jStorageProvider;
 import io.github.lightrag.storage.postgres.PostgresGraphBackend;
@@ -224,7 +224,7 @@ public final class SpringWorkspaceStorageProvider implements WorkspaceStoragePro
                     );
             }
             case MYSQL_MILVUS_NEO4J -> dataSource != null
-                ? new MySqlMilvusNeo4jStorageProvider(
+                ? new JdbcMilvusNeo4jStorageProvider(
                     dataSource,
                     mySqlConfig(),
                     milvusConfig(),
@@ -232,7 +232,7 @@ public final class SpringWorkspaceStorageProvider implements WorkspaceStoragePro
                     snapshotStore,
                     scope
                 )
-                : new MySqlMilvusNeo4jStorageProvider(
+                : new JdbcMilvusNeo4jStorageProvider(
                     mySqlConfig(),
                     milvusConfig(),
                     neo4jConfig(),
@@ -366,7 +366,7 @@ public final class SpringWorkspaceStorageProvider implements WorkspaceStoragePro
             && !(storageProvider instanceof PostgresStorageProvider)
             && !(storageProvider instanceof PostgresNeo4jStorageProvider)
             && !(storageProvider instanceof PostgresMilvusNeo4jStorageProvider)
-            && !(storageProvider instanceof MySqlMilvusNeo4jStorageProvider)
+            && !(storageProvider instanceof JdbcMilvusNeo4jStorageProvider)
             && !(storageProvider instanceof ArcadeStorageProvider);
     }
 

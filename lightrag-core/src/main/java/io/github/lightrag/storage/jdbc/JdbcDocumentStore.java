@@ -1,8 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import io.github.lightrag.storage.DocumentStore;
 
@@ -13,21 +10,21 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
-public final class MySqlDocumentStore implements DocumentStore {
-    private final MySqlJdbcConnectionAccess connectionAccess;
+public final class JdbcDocumentStore implements DocumentStore {
+    private final JdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
     private final JdbcDialect dialect;
 
-    public MySqlDocumentStore(DataSource dataSource, SqlStorageConfig config) {
+    public JdbcDocumentStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlDocumentStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
-        this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
+    public JdbcDocumentStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
+        this(JdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlDocumentStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
+    JdbcDocumentStore(JdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("documents");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
@@ -43,7 +40,7 @@ public final class MySqlDocumentStore implements DocumentStore {
             values.put("id", record.id());
             values.put("title", record.title());
             values.put("content", record.content());
-            values.put("metadata", MySqlJsonCodec.writeStringMap(record.metadata()));
+            values.put("metadata", JdbcJsonCodec.writeStringMap(record.metadata()));
             JdbcStatements.upsert(
                 connection,
                 tableName,
@@ -129,7 +126,7 @@ public final class MySqlDocumentStore implements DocumentStore {
             resultSet.getString("id"),
             resultSet.getString("title"),
             resultSet.getString("content"),
-            MySqlJsonCodec.readStringMap(resultSet.getString("metadata"))
+            JdbcJsonCodec.readStringMap(resultSet.getString("metadata"))
         );
     }
 }

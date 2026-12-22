@@ -1,8 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import io.github.lightrag.temporal.ReplacementStatus;
 import io.github.lightrag.temporal.SourceReplacement;
@@ -31,21 +28,21 @@ import java.util.Set;
  * {@code REGISTERED}: {@link #markApplied} and {@link #markFailed} are single conditional updates,
  * so a late retry cannot reopen a converged operation.</p>
  */
-public final class MySqlSourceReplacementStore implements SourceReplacementStore {
+public final class JdbcSourceReplacementStore implements SourceReplacementStore {
 
     private static final String COLUMNS =
         "workspace_id, operation_id, document_id, replaced_chunk_ids_json, status, reason, actor, "
             + "task_id, registered_at_ms, completed_at_ms, failure_reason";
 
-    private final MySqlJdbcConnectionAccess connectionAccess;
+    private final JdbcConnectionAccess connectionAccess;
     private final String replacementTable;
     private final JdbcDialect dialect;
 
-    public MySqlSourceReplacementStore(DataSource dataSource, SqlStorageConfig config) {
-        this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config);
+    public JdbcSourceReplacementStore(DataSource dataSource, SqlStorageConfig config) {
+        this(JdbcConnectionAccess.forDataSource(dataSource), config);
     }
 
-    MySqlSourceReplacementStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config) {
+    JdbcSourceReplacementStore(JdbcConnectionAccess connectionAccess, SqlStorageConfig config) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         var storageConfig = Objects.requireNonNull(config, "config");
         this.replacementTable = storageConfig.qualifiedTableName("relation_source_replacement");
@@ -131,7 +128,7 @@ public final class MySqlSourceReplacementStore implements SourceReplacementStore
                   AND status = 'REGISTERED'
                 """.formatted(replacementTable)
             )) {
-                MySqlTemporalCodec.setInstant(statement, 1, at);
+                JdbcTemporalCodec.setInstant(statement, 1, at);
                 statement.setString(2, workspaceId);
                 statement.setString(3, operationId);
                 return statement.executeUpdate() > 0;
@@ -154,7 +151,7 @@ public final class MySqlSourceReplacementStore implements SourceReplacementStore
                   AND status = 'REGISTERED'
                 """.formatted(replacementTable)
             )) {
-                MySqlTemporalCodec.setInstant(statement, 1, at);
+                JdbcTemporalCodec.setInstant(statement, 1, at);
                 dialect.bindString(statement, 2, reason);
                 statement.setString(3, workspaceId);
                 statement.setString(4, operationId);
@@ -245,13 +242,13 @@ public final class MySqlSourceReplacementStore implements SourceReplacementStore
         values.put("workspace_id", record.workspaceId());
         values.put("operation_id", record.operationId());
         values.put("document_id", record.documentId());
-        values.put("replaced_chunk_ids_json", MySqlTemporalCodec.writeStringList(record.replacedChunkIds()));
+        values.put("replaced_chunk_ids_json", JdbcTemporalCodec.writeStringList(record.replacedChunkIds()));
         values.put("status", record.status().name());
         values.put("reason", record.reason());
         values.put("actor", record.actor());
         values.put("task_id", record.taskId());
-        values.put("registered_at_ms", MySqlTemporalCodec.millis(record.registeredAt()));
-        values.put("completed_at_ms", MySqlTemporalCodec.millis(record.completedAt()));
+        values.put("registered_at_ms", JdbcTemporalCodec.millis(record.registeredAt()));
+        values.put("completed_at_ms", JdbcTemporalCodec.millis(record.completedAt()));
         values.put("failure_reason", record.failureReason());
         JdbcStatements.insertIfAbsent(connection, replacementTable, values, dialect);
     }
@@ -279,7 +276,7 @@ public final class MySqlSourceReplacementStore implements SourceReplacementStore
             for (ReplacementStatus status : statuses) {
                 statement.setString(index++, status.name());
             }
-            MySqlTemporalCodec.setInstant(statement, index, cutoff);
+            JdbcTemporalCodec.setInstant(statement, index, cutoff);
             try (ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
                     keys.add(new String[] {resultSet.getString(1), resultSet.getString(2)});
@@ -313,7 +310,7 @@ public final class MySqlSourceReplacementStore implements SourceReplacementStore
               AND status = 'REGISTERED'
             """.formatted(replacementTable)
         )) {
-            dialect.bindString(statement, 1, MySqlTemporalCodec.writeStringList(chunkIds));
+            dialect.bindString(statement, 1, JdbcTemporalCodec.writeStringList(chunkIds));
             statement.setString(2, stored.workspaceId());
             statement.setString(3, stored.operationId());
             statement.executeUpdate();
@@ -362,13 +359,13 @@ public final class MySqlSourceReplacementStore implements SourceReplacementStore
             resultSet.getString("workspace_id"),
             resultSet.getString("operation_id"),
             resultSet.getString("document_id"),
-            MySqlTemporalCodec.readStringList(resultSet.getString("replaced_chunk_ids_json")),
+            JdbcTemporalCodec.readStringList(resultSet.getString("replaced_chunk_ids_json")),
             ReplacementStatus.valueOf(resultSet.getString("status")),
             resultSet.getString("reason"),
             resultSet.getString("actor"),
             resultSet.getString("task_id"),
-            MySqlTemporalCodec.instant(resultSet, "registered_at_ms"),
-            MySqlTemporalCodec.instant(resultSet, "completed_at_ms"),
+            JdbcTemporalCodec.instant(resultSet, "registered_at_ms"),
+            JdbcTemporalCodec.instant(resultSet, "completed_at_ms"),
             resultSet.getString("failure_reason")
         );
     }

@@ -1,8 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import io.github.lightrag.temporal.DocumentEventType;
 import io.github.lightrag.temporal.DocumentLifecycleEvent;
@@ -42,7 +39,7 @@ import java.util.Set;
  * MySQL document validity store. The append-only lifecycle event stream is authoritative; the
  * materialized validity/provision rows are recomputed from events inside the same transaction.
  */
-public final class MySqlDocumentValidityStore implements DocumentValidityStore {
+public final class JdbcDocumentValidityStore implements DocumentValidityStore {
 
     private static final int HARD_SCAN_CAP = 10_000;
     private static final int SCAN_BATCH = 500;
@@ -61,17 +58,17 @@ public final class MySqlDocumentValidityStore implements DocumentValidityStore {
             + "override_document_window, corrects_event_id, corrections_json, reason, operator, "
             + "validity_unknown";
 
-    private final MySqlJdbcConnectionAccess connectionAccess;
+    private final JdbcConnectionAccess connectionAccess;
     private final String validityTable;
     private final String eventTable;
     private final String provisionTable;
     private final JdbcDialect dialect;
 
-    public MySqlDocumentValidityStore(DataSource dataSource, SqlStorageConfig config) {
-        this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config);
+    public JdbcDocumentValidityStore(DataSource dataSource, SqlStorageConfig config) {
+        this(JdbcConnectionAccess.forDataSource(dataSource), config);
     }
 
-    MySqlDocumentValidityStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config) {
+    JdbcDocumentValidityStore(JdbcConnectionAccess connectionAccess, SqlStorageConfig config) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         var storageConfig = Objects.requireNonNull(config, "config");
         this.validityTable = storageConfig.qualifiedTableName("document_validity");
@@ -375,7 +372,7 @@ public final class MySqlDocumentValidityStore implements DocumentValidityStore {
                 statement.setString(2, documentId);
                 statement.setLong(3, cursorSequence);
                 if (knownAsOf != null) {
-                    MySqlTemporalCodec.setInstant(statement, 4, knownAsOf);
+                    JdbcTemporalCodec.setInstant(statement, 4, knownAsOf);
                 }
                 try (ResultSet resultSet = statement.executeQuery()) {
                     List<DocumentLifecycleEvent> result = new ArrayList<>();
@@ -543,15 +540,15 @@ public final class MySqlDocumentValidityStore implements DocumentValidityStore {
         values.put("sequence", event.sequence());
         values.put("event_key", event.eventKey());
         values.put("event_type", event.eventType().name());
-        values.put("effective_at_ms", MySqlTemporalCodec.millis(event.effectiveAt()));
-        values.put("effective_to_ms", MySqlTemporalCodec.millis(event.effectiveTo()));
-        values.put("recorded_at_ms", MySqlTemporalCodec.millis(event.recordedAt()));
+        values.put("effective_at_ms", JdbcTemporalCodec.millis(event.effectiveAt()));
+        values.put("effective_to_ms", JdbcTemporalCodec.millis(event.effectiveTo()));
+        values.put("recorded_at_ms", JdbcTemporalCodec.millis(event.recordedAt()));
         values.put("time_precision", event.precision().name());
         values.put("source_document_id", event.sourceDocumentId());
         values.put("target_provision_id", event.targetProvisionId());
         values.put("override_document_window", event.overrideDocumentWindow());
         values.put("corrects_event_id", event.correctsEventId());
-        values.put("corrections_json", MySqlTemporalCodec.writeCorrections(event.corrections()));
+        values.put("corrections_json", JdbcTemporalCodec.writeCorrections(event.corrections()));
         values.put("reason", event.reason());
         values.put("operator", event.operator());
         values.put("validity_unknown", event.validityUnknown());
@@ -589,12 +586,12 @@ public final class MySqlDocumentValidityStore implements DocumentValidityStore {
         values.put("jurisdiction", validity.jurisdiction());
         values.put("document_number", validity.documentNumber());
         values.put("version_label", validity.versionLabel());
-        values.put("published_at_ms", MySqlTemporalCodec.millis(validity.publishedAt()));
-        values.put("in_force_windows_json", MySqlTemporalCodec.writeIntervals(windows));
-        values.put("first_in_force_ms", MySqlTemporalCodec.millis(first));
-        values.put("last_in_force_ms", MySqlTemporalCodec.millis(last));
-        values.put("current_window_from_ms", MySqlTemporalCodec.millis(current == null ? null : current.from()));
-        values.put("current_window_to_ms", MySqlTemporalCodec.millis(current == null ? null : current.to()));
+        values.put("published_at_ms", JdbcTemporalCodec.millis(validity.publishedAt()));
+        values.put("in_force_windows_json", JdbcTemporalCodec.writeIntervals(windows));
+        values.put("first_in_force_ms", JdbcTemporalCodec.millis(first));
+        values.put("last_in_force_ms", JdbcTemporalCodec.millis(last));
+        values.put("current_window_from_ms", JdbcTemporalCodec.millis(current == null ? null : current.from()));
+        values.put("current_window_to_ms", JdbcTemporalCodec.millis(current == null ? null : current.to()));
         values.put("time_precision", validity.precision().name());
         values.put("time_zone", validity.timeZone());
         values.put("validity_unknown", validity.validityUnknown());
@@ -603,9 +600,9 @@ public final class MySqlDocumentValidityStore implements DocumentValidityStore {
         values.put("supersedes_document_id", validity.supersedesDocumentId());
         values.put("superseded_by_document_id", validity.supersededByDocumentId());
         values.put("amends_document_ids_json", validity.amendsDocumentIds().isEmpty()
-            ? null : MySqlTemporalCodec.writeStringList(validity.amendsDocumentIds()));
+            ? null : JdbcTemporalCodec.writeStringList(validity.amendsDocumentIds()));
         values.put("source_chunk_id", validity.sourceChunkId());
-        values.put("updated_at_ms", MySqlTemporalCodec.millis(Instant.now()));
+        values.put("updated_at_ms", JdbcTemporalCodec.millis(Instant.now()));
         return values;
     }
 
@@ -621,9 +618,9 @@ public final class MySqlDocumentValidityStore implements DocumentValidityStore {
             values.put("provision_id", provision.provisionId());
             values.put("provision_label", provision.provisionLabel());
             values.put("chunk_id", provision.chunkId());
-            values.put("in_force_windows_json", MySqlTemporalCodec.writeIntervals(provision.inForceWindows()));
-            values.put("first_in_force_ms", MySqlTemporalCodec.millis(firstInForce(provision.inForceWindows())));
-            values.put("last_in_force_ms", MySqlTemporalCodec.millis(lastInForce(provision.inForceWindows())));
+            values.put("in_force_windows_json", JdbcTemporalCodec.writeIntervals(provision.inForceWindows()));
+            values.put("first_in_force_ms", JdbcTemporalCodec.millis(firstInForce(provision.inForceWindows())));
+            values.put("last_in_force_ms", JdbcTemporalCodec.millis(lastInForce(provision.inForceWindows())));
             values.put("time_precision", provision.precision().name());
             values.put("time_zone", provision.timeZone());
             values.put("validity_unknown", provision.validityUnknown());
@@ -726,8 +723,8 @@ public final class MySqlDocumentValidityStore implements DocumentValidityStore {
             resultSet.getString("jurisdiction"),
             resultSet.getString("document_number"),
             resultSet.getString("version_label"),
-            MySqlTemporalCodec.instant(resultSet, "published_at_ms"),
-            MySqlTemporalCodec.readIntervals(resultSet.getString("in_force_windows_json")),
+            JdbcTemporalCodec.instant(resultSet, "published_at_ms"),
+            JdbcTemporalCodec.readIntervals(resultSet.getString("in_force_windows_json")),
             precision == null ? TimePrecision.UNKNOWN : TimePrecision.valueOf(precision),
             resultSet.getString("time_zone"),
             dialect.readBoolean(resultSet, "validity_unknown"),
@@ -735,7 +732,7 @@ public final class MySqlDocumentValidityStore implements DocumentValidityStore {
             resultSet.getLong("event_high_watermark"),
             resultSet.getString("supersedes_document_id"),
             resultSet.getString("superseded_by_document_id"),
-            MySqlTemporalCodec.readStringList(resultSet.getString("amends_document_ids_json")),
+            JdbcTemporalCodec.readStringList(resultSet.getString("amends_document_ids_json")),
             resultSet.getString("source_chunk_id")
         );
     }
@@ -802,15 +799,15 @@ public final class MySqlDocumentValidityStore implements DocumentValidityStore {
             resultSet.getLong("sequence"),
             resultSet.getString("event_key"),
             DocumentEventType.valueOf(resultSet.getString("event_type")),
-            MySqlTemporalCodec.instant(resultSet, "effective_at_ms"),
-            MySqlTemporalCodec.instant(resultSet, "effective_to_ms"),
-            MySqlTemporalCodec.instant(resultSet, "recorded_at_ms"),
+            JdbcTemporalCodec.instant(resultSet, "effective_at_ms"),
+            JdbcTemporalCodec.instant(resultSet, "effective_to_ms"),
+            JdbcTemporalCodec.instant(resultSet, "recorded_at_ms"),
             precision == null ? TimePrecision.UNKNOWN : TimePrecision.valueOf(precision),
             resultSet.getString("source_document_id"),
             resultSet.getString("target_provision_id"),
             dialect.readBoolean(resultSet, "override_document_window"),
             resultSet.getString("corrects_event_id"),
-            MySqlTemporalCodec.readCorrections(resultSet.getString("corrections_json")),
+            JdbcTemporalCodec.readCorrections(resultSet.getString("corrections_json")),
             dialect.readBoolean(resultSet, "validity_unknown"),
             resultSet.getString("reason"),
             resultSet.getString("operator")

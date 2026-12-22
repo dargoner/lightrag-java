@@ -1,4 +1,4 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
 import io.github.lightrag.exception.StorageException;
 
@@ -7,23 +7,23 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Objects;
 
-final class MySqlJdbcConnectionAccess {
+final class JdbcConnectionAccess {
     private final ConnectionFactory connectionFactory;
     private final boolean closeAfterUse;
 
-    private MySqlJdbcConnectionAccess(ConnectionFactory connectionFactory, boolean closeAfterUse) {
+    private JdbcConnectionAccess(ConnectionFactory connectionFactory, boolean closeAfterUse) {
         this.connectionFactory = Objects.requireNonNull(connectionFactory, "connectionFactory");
         this.closeAfterUse = closeAfterUse;
     }
 
-    static MySqlJdbcConnectionAccess forDataSource(DataSource dataSource) {
+    static JdbcConnectionAccess forDataSource(DataSource dataSource) {
         Objects.requireNonNull(dataSource, "dataSource");
-        return new MySqlJdbcConnectionAccess(dataSource::getConnection, true);
+        return new JdbcConnectionAccess(dataSource::getConnection, true);
     }
 
-    static MySqlJdbcConnectionAccess forConnection(Connection connection) {
+    static JdbcConnectionAccess forConnection(Connection connection) {
         Objects.requireNonNull(connection, "connection");
-        return new MySqlJdbcConnectionAccess(() -> connection, false);
+        return new JdbcConnectionAccess(() -> connection, false);
     }
 
     <T> T withConnection(SqlFunction<T> function) {

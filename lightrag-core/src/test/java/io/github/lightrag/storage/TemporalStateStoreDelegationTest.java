@@ -1,6 +1,6 @@
 package io.github.lightrag.storage;
 
-import io.github.lightrag.storage.mysql.MySqlMilvusNeo4jStorageProvider;
+import io.github.lightrag.storage.jdbc.JdbcMilvusNeo4jStorageProvider;
 import io.github.lightrag.storage.postgres.PostgresMilvusNeo4jStorageProvider;
 import io.github.lightrag.storage.postgres.PostgresStorageProvider;
 import io.github.lightrag.temporal.TemporalStateStore;
@@ -24,7 +24,7 @@ class TemporalStateStoreDelegationTest {
             InMemoryStorageProvider.class,
             PostgresStorageProvider.class,
             PostgresMilvusNeo4jStorageProvider.class,
-            MySqlMilvusNeo4jStorageProvider.class,
+            JdbcMilvusNeo4jStorageProvider.class,
             StorageCoordinator.class
         );
 

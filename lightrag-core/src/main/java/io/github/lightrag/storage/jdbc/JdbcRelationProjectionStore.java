@@ -1,8 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import io.github.lightrag.temporal.Directionality;
 import io.github.lightrag.temporal.EdgeStatus;
@@ -35,7 +32,7 @@ import java.util.stream.Collectors;
  * MySQL projection read model. Writes are fenced lexicographically by
  * {@code (source_watermark, projection_version)}; deletes keep a tombstone row.
  */
-public final class MySqlRelationProjectionStore implements RelationProjectionStore {
+public final class JdbcRelationProjectionStore implements RelationProjectionStore {
 
     private static final String COLUMNS =
         "workspace_id, edge_id, relation_type, directionality, src_id, tgt_id, "
@@ -175,18 +172,18 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
         "conditional upsert and tombstone run under one InnoDB transaction with FOR UPDATE"
     );
 
-    private final MySqlJdbcConnectionAccess connectionAccess;
+    private final JdbcConnectionAccess connectionAccess;
     private final String table;
     private final String revisionTable;
     private final JdbcDialect dialect;
     private final String trueLiteral;
     private final String falseLiteral;
 
-    public MySqlRelationProjectionStore(DataSource dataSource, SqlStorageConfig config) {
-        this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config);
+    public JdbcRelationProjectionStore(DataSource dataSource, SqlStorageConfig config) {
+        this(JdbcConnectionAccess.forDataSource(dataSource), config);
     }
 
-    MySqlRelationProjectionStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config) {
+    JdbcRelationProjectionStore(JdbcConnectionAccess connectionAccess, SqlStorageConfig config) {
         var storageConfig = Objects.requireNonNull(config, "config");
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.table = storageConfig.qualifiedTableName("relation_edge_projection");
@@ -333,11 +330,11 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
                             ProjectionIncident.reasonOf(
                                 attributes == null || attributes.isBlank()
                                     ? Map.of()
-                                    : MySqlJsonCodec.readObjectMap(attributes)
+                                    : JdbcJsonCodec.readObjectMap(attributes)
                             ),
                             resultSet.getLong("source_watermark"),
                             resultSet.getLong("projection_version"),
-                            MySqlTemporalCodec.instant(resultSet, "updated_at_ms")
+                            JdbcTemporalCodec.instant(resultSet, "updated_at_ms")
                         ));
                     }
                     return List.copyOf(incidents);
@@ -429,12 +426,12 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
             try (PreparedStatement statement = connection.prepareStatement(sql)) {
                 statement.setString(1, workspaceId);
                 statement.setString(2, edgeId);
-                statement.setString(3, MySqlJsonCodec.writeObjectMap(
+                statement.setString(3, JdbcJsonCodec.writeObjectMap(
                     Map.of(ProjectionIncident.REASON_ATTRIBUTE, reason.name())
                 ));
                 statement.setLong(4, projectionVersion);
                 statement.setLong(5, sourceWatermark);
-                MySqlTemporalCodec.setInstant(statement, 6, at);
+                JdbcTemporalCodec.setInstant(statement, 6, at);
                 statement.setString(7, reason.name());
                 statement.executeUpdate();
             }
@@ -470,7 +467,7 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
                 statement.setString(2, edgeId);
                 statement.setLong(3, expected.sourceWatermark());
                 statement.setLong(4, expected.projectionVersion());
-                MySqlTemporalCodec.setInstant(statement, 5, expected.recordedAt());
+                JdbcTemporalCodec.setInstant(statement, 5, expected.recordedAt());
                 statement.setString(6, expected.reason().name());
                 return statement.executeUpdate() > 0;
             }
@@ -643,35 +640,35 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
         dialect.bindString(statement, index++, projection.directionality().name());
         dialect.bindString(statement, index++, projection.srcId());
         dialect.bindString(statement, index++, projection.tgtId());
-        dialect.bindString(statement, index++, MySqlTemporalCodec.writeIntervals(projection.validityWindows()));
-        MySqlTemporalCodec.setInstant(statement, index++, projection.validFrom());
-        MySqlTemporalCodec.setInstant(statement, index++, projection.validTo());
+        dialect.bindString(statement, index++, JdbcTemporalCodec.writeIntervals(projection.validityWindows()));
+        JdbcTemporalCodec.setInstant(statement, index++, projection.validFrom());
+        JdbcTemporalCodec.setInstant(statement, index++, projection.validTo());
         dialect.bindString(statement, index++, projection.primaryTimeKind().name());
-        dialect.bindString(statement, index++, MySqlJsonCodec.writeStringList(
+        dialect.bindString(statement, index++, JdbcJsonCodec.writeStringList(
             projection.timeKinds().stream().map(TimeKind::name).toList()
         ));
         dialect.bindString(statement, index++, projection.timePrecision().name());
         dialect.bindBoolean(statement, index++, projection.timeUnknown());
         dialect.bindString(statement, index++, projection.status().name());
-        dialect.bindString(statement, index++, MySqlJsonCodec.writeStringList(projection.assertionIds()));
+        dialect.bindString(statement, index++, JdbcJsonCodec.writeStringList(projection.assertionIds()));
         dialect.bindString(statement, index++, null);
         dialect.bindBoolean(statement, index++, projection.documentScoped());
-        dialect.bindString(statement, index++, MySqlJsonCodec.writeStringList(projection.documentIds()));
+        dialect.bindString(statement, index++, JdbcJsonCodec.writeStringList(projection.documentIds()));
         dialect.bindString(statement, index++, projection.ontologyVersion());
         dialect.bindString(statement, index++, projection.contractHash());
         statement.setDouble(index++, projection.confidence());
-        dialect.bindString(statement, index++, MySqlJsonCodec.writeObjectMap(projection.attributes()));
-        dialect.bindString(statement, index++, MySqlJsonCodec.writeStringList(projection.attributeConflicts()));
+        dialect.bindString(statement, index++, JdbcJsonCodec.writeObjectMap(projection.attributes()));
+        dialect.bindString(statement, index++, JdbcJsonCodec.writeStringList(projection.attributeConflicts()));
         dialect.bindString(statement, index++, projection.description());
         dialect.bindString(statement, index++, projection.keywords());
         statement.setDouble(index++, projection.weight());
-        dialect.bindString(statement, index++, MySqlJsonCodec.writeStringList(projection.sourceChunkIds()));
-        dialect.bindString(statement, index++, MySqlJsonCodec.writeStringList(projection.filePaths()));
+        dialect.bindString(statement, index++, JdbcJsonCodec.writeStringList(projection.sourceChunkIds()));
+        dialect.bindString(statement, index++, JdbcJsonCodec.writeStringList(projection.filePaths()));
         statement.setLong(index++, projection.projectionVersion());
         statement.setLong(index++, projection.sourceWatermark());
         dialect.bindBoolean(statement, index++, projection.tombstone());
         dialect.bindBoolean(statement, index++, projection.projectionDirty());
-        MySqlTemporalCodec.setInstant(statement, index, projection.updatedAt());
+        JdbcTemporalCodec.setInstant(statement, index, projection.updatedAt());
     }
 
     /**
@@ -706,7 +703,7 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
             statement.setString(2, edgeId);
             statement.setLong(3, projectionVersion);
             statement.setLong(4, sourceWatermark);
-            MySqlTemporalCodec.setInstant(statement, 5, at);
+            JdbcTemporalCodec.setInstant(statement, 5, at);
             statement.executeUpdate();
         }
     }
@@ -820,7 +817,7 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
         RelationEdgeProjection incoming
     ) {
         if (!storedDirty) {
-            return MySqlJsonCodec.writeObjectMap(incoming.attributes());
+            return JdbcJsonCodec.writeObjectMap(incoming.attributes());
         }
         Map<String, Object> stored = parseAttributes(storedAttributes);
         Map<String, Object> incomingAttributes = incoming.attributes() == null
@@ -836,7 +833,7 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
             ProjectionIncident.REASON_ATTRIBUTE,
             storedLeaseLost || incomingLeaseLost ? LEASE_LOST_REASON : DELETE_REASON
         );
-        return MySqlJsonCodec.writeObjectMap(attributes);
+        return JdbcJsonCodec.writeObjectMap(attributes);
     }
 
     private void oracleUpsertTombstone(
@@ -864,7 +861,7 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
                 values.put("source_watermark", sourceWatermark);
                 values.put("tombstone", true);
                 values.put("projection_dirty", false);
-                values.put("updated_at_ms", MySqlTemporalCodec.millis(at));
+                values.put("updated_at_ms", JdbcTemporalCodec.millis(at));
                 try {
                     JdbcStatements.insert(connection, table, values, dialect);
                     return;
@@ -887,7 +884,7 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
                     + "projection_version = ?, source_watermark = ? "
                     + "WHERE workspace_id = ? AND edge_id = ?"
             )) {
-                MySqlTemporalCodec.setInstant(statement, 1, at);
+                JdbcTemporalCodec.setInstant(statement, 1, at);
                 statement.setLong(2, projectionVersion);
                 statement.setLong(3, sourceWatermark);
                 statement.setString(4, workspaceId);
@@ -921,14 +918,14 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
                 values.put("primary_time_kind", "STATE");
                 values.put("time_precision", "UNKNOWN");
                 values.put("status", "ACTIVE");
-                values.put("attributes_json", MySqlJsonCodec.writeObjectMap(
+                values.put("attributes_json", JdbcJsonCodec.writeObjectMap(
                     Map.of(ProjectionIncident.REASON_ATTRIBUTE, reason.name())
                 ));
                 values.put("projection_version", projectionVersion);
                 values.put("source_watermark", sourceWatermark);
                 values.put("tombstone", true);
                 values.put("projection_dirty", true);
-                values.put("updated_at_ms", MySqlTemporalCodec.millis(at));
+                values.put("updated_at_ms", JdbcTemporalCodec.millis(at));
                 try {
                     JdbcStatements.insert(connection, table, values, dialect);
                     return;
@@ -950,13 +947,13 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
             );
             long updatedAt = Math.max(
                 state.updatedAtMs() + 1L,
-                MySqlTemporalCodec.millis(at)
+                JdbcTemporalCodec.millis(at)
             );
             try (PreparedStatement statement = connection.prepareStatement(
                 "UPDATE " + table + " SET attributes_json = ?, projection_dirty = " + trueLiteral + ", "
                     + "updated_at_ms = ? WHERE workspace_id = ? AND edge_id = ?"
             )) {
-                dialect.bindString(statement, 1, MySqlJsonCodec.writeObjectMap(attributes));
+                dialect.bindString(statement, 1, JdbcJsonCodec.writeObjectMap(attributes));
                 statement.setLong(2, updatedAt);
                 statement.setString(3, workspaceId);
                 statement.setString(4, edgeId);
@@ -990,7 +987,7 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
             "UPDATE " + table + " SET projection_dirty = " + falseLiteral + ", attributes_json = ? "
                 + "WHERE workspace_id = ? AND edge_id = ?"
         )) {
-            dialect.bindString(statement, 1, MySqlJsonCodec.writeObjectMap(attributes));
+            dialect.bindString(statement, 1, JdbcJsonCodec.writeObjectMap(attributes));
             statement.setString(2, workspaceId);
             statement.setString(3, edgeId);
             statement.executeUpdate();
@@ -1029,7 +1026,7 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
     private static Map<String, Object> parseAttributes(String attributesJson) {
         return attributesJson == null || attributesJson.isBlank()
             ? Map.of()
-            : MySqlJsonCodec.readObjectMap(attributesJson);
+            : JdbcJsonCodec.readObjectMap(attributesJson);
     }
 
     private Map<String, Object> projectionValues(RelationEdgeProjection projection) {
@@ -1040,35 +1037,35 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
         values.put("directionality", projection.directionality().name());
         values.put("src_id", projection.srcId());
         values.put("tgt_id", projection.tgtId());
-        values.put("validity_windows_json", MySqlTemporalCodec.writeIntervals(projection.validityWindows()));
-        values.put("valid_from_ms", MySqlTemporalCodec.millis(projection.validFrom()));
-        values.put("valid_to_ms", MySqlTemporalCodec.millis(projection.validTo()));
+        values.put("validity_windows_json", JdbcTemporalCodec.writeIntervals(projection.validityWindows()));
+        values.put("valid_from_ms", JdbcTemporalCodec.millis(projection.validFrom()));
+        values.put("valid_to_ms", JdbcTemporalCodec.millis(projection.validTo()));
         values.put("primary_time_kind", projection.primaryTimeKind().name());
-        values.put("time_kinds_json", MySqlJsonCodec.writeStringList(
+        values.put("time_kinds_json", JdbcJsonCodec.writeStringList(
             projection.timeKinds().stream().map(TimeKind::name).toList()
         ));
         values.put("time_precision", projection.timePrecision().name());
         values.put("time_unknown", projection.timeUnknown());
         values.put("status", projection.status().name());
-        values.put("assertion_ids_json", MySqlJsonCodec.writeStringList(projection.assertionIds()));
+        values.put("assertion_ids_json", JdbcJsonCodec.writeStringList(projection.assertionIds()));
         values.put("fact_ids_json", null);
         values.put("document_scoped", projection.documentScoped());
-        values.put("document_ids_json", MySqlJsonCodec.writeStringList(projection.documentIds()));
+        values.put("document_ids_json", JdbcJsonCodec.writeStringList(projection.documentIds()));
         values.put("ontology_version", projection.ontologyVersion());
         values.put("contract_hash", projection.contractHash());
         values.put("confidence", projection.confidence());
-        values.put("attributes_json", MySqlJsonCodec.writeObjectMap(projection.attributes()));
-        values.put("attribute_conflicts_json", MySqlJsonCodec.writeStringList(projection.attributeConflicts()));
+        values.put("attributes_json", JdbcJsonCodec.writeObjectMap(projection.attributes()));
+        values.put("attribute_conflicts_json", JdbcJsonCodec.writeStringList(projection.attributeConflicts()));
         values.put("description", projection.description());
         values.put("keywords", projection.keywords());
         values.put("weight", projection.weight());
-        values.put("source_chunk_ids_json", MySqlJsonCodec.writeStringList(projection.sourceChunkIds()));
-        values.put("file_paths_json", MySqlJsonCodec.writeStringList(projection.filePaths()));
+        values.put("source_chunk_ids_json", JdbcJsonCodec.writeStringList(projection.sourceChunkIds()));
+        values.put("file_paths_json", JdbcJsonCodec.writeStringList(projection.filePaths()));
         values.put("projection_version", projection.projectionVersion());
         values.put("source_watermark", projection.sourceWatermark());
         values.put("tombstone", projection.tombstone());
         values.put("projection_dirty", projection.projectionDirty());
-        values.put("updated_at_ms", MySqlTemporalCodec.millis(projection.updatedAt()));
+        values.put("updated_at_ms", JdbcTemporalCodec.millis(projection.updatedAt()));
         return values;
     }
 
@@ -1093,9 +1090,9 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
             Directionality.valueOf(resultSet.getString("directionality")),
             nullToEmpty(resultSet.getString("src_id")),
             nullToEmpty(resultSet.getString("tgt_id")),
-            MySqlTemporalCodec.readIntervals(resultSet.getString("validity_windows_json")),
-            MySqlTemporalCodec.instant(resultSet, "valid_from_ms"),
-            MySqlTemporalCodec.instant(resultSet, "valid_to_ms"),
+            JdbcTemporalCodec.readIntervals(resultSet.getString("validity_windows_json")),
+            JdbcTemporalCodec.instant(resultSet, "valid_from_ms"),
+            JdbcTemporalCodec.instant(resultSet, "valid_to_ms"),
             TimeKind.valueOf(resultSet.getString("primary_time_kind")),
             timeKinds,
             TimePrecision.valueOf(resultSet.getString("time_precision")),
@@ -1105,7 +1102,7 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
             resultSet.getString("ontology_version"),
             resultSet.getString("contract_hash"),
             resultSet.getDouble("confidence"),
-            attributes == null || attributes.isBlank() ? Map.of() : MySqlJsonCodec.readObjectMap(attributes),
+            attributes == null || attributes.isBlank() ? Map.of() : JdbcJsonCodec.readObjectMap(attributes),
             readStrings(resultSet, "attribute_conflicts_json"),
             resultSet.getString("description"),
             resultSet.getString("keywords"),
@@ -1113,7 +1110,7 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
             readStrings(resultSet, "source_chunk_ids_json"),
             readStrings(resultSet, "file_paths_json"),
             resultSet.getLong("projection_version"),
-            MySqlTemporalCodec.instant(resultSet, "updated_at_ms"),
+            JdbcTemporalCodec.instant(resultSet, "updated_at_ms"),
             resultSet.getLong("source_watermark"),
             dialect.readBoolean(resultSet, "tombstone"),
             dialect.readBoolean(resultSet, "projection_dirty"),
@@ -1124,7 +1121,7 @@ public final class MySqlRelationProjectionStore implements RelationProjectionSto
 
     private static List<String> readStrings(ResultSet resultSet, String column) throws SQLException {
         String value = resultSet.getString(column);
-        return value == null || value.isBlank() ? List.of() : MySqlJsonCodec.readStringList(value);
+        return value == null || value.isBlank() ? List.of() : JdbcJsonCodec.readStringList(value);
     }
 
     private static <T> T inTransaction(Connection connection, SqlSupplier<T> action) throws SQLException {

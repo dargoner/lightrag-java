@@ -1,6 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -35,7 +34,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentSkipListSet;
 
-public final class MySqlRelationalStorageAdapter implements RelationalStorageAdapter {
+public final class JdbcRelationalStorageAdapter implements RelationalStorageAdapter {
     private static final int DEFAULT_POOL_SIZE = 4;
 
     private final DataSource dataSource;
@@ -60,7 +59,7 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
     private final RelationProjectionStore relationProjectionStore;
     private final java.util.Set<String> trackedDocumentGraphIds;
 
-    public MySqlRelationalStorageAdapter(
+    public JdbcRelationalStorageAdapter(
         DataSource dataSource,
         SqlStorageConfig config,
         SnapshotStore snapshotStore,
@@ -75,7 +74,7 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
         );
     }
 
-    public MySqlRelationalStorageAdapter(
+    public JdbcRelationalStorageAdapter(
         SqlStorageConfig config,
         SnapshotStore snapshotStore,
         WorkspaceScope workspaceScope
@@ -89,7 +88,7 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
         );
     }
 
-    private MySqlRelationalStorageAdapter(
+    private JdbcRelationalStorageAdapter(
         DataSource dataSource,
         boolean ownsDataSource,
         SqlStorageConfig config,
@@ -107,27 +106,27 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
         } else {
             new MySqlSchemaManager(this.dataSource, this.config).bootstrap();
         }
-        this.documentStore = new MySqlDocumentStore(this.dataSource, this.config, this.workspaceId);
-        this.chunkStore = new MySqlChunkStore(this.dataSource, this.config, this.workspaceId);
-        this.documentStatusStore = new MySqlDocumentStatusStore(this.dataSource, this.config, this.workspaceId);
-        this.taskStore = new MySqlTaskStore(this.dataSource, this.config, this.workspaceId);
-        this.taskStageStore = new MySqlTaskStageStore(this.dataSource, this.config, this.workspaceId);
-        this.taskDocumentStore = new MySqlTaskDocumentStore(this.dataSource, this.config, this.workspaceId);
-        this.llmCacheStore = new MySqlLlmCacheStore(this.dataSource, this.config, this.workspaceId);
+        this.documentStore = new JdbcDocumentStore(this.dataSource, this.config, this.workspaceId);
+        this.chunkStore = new JdbcChunkStore(this.dataSource, this.config, this.workspaceId);
+        this.documentStatusStore = new JdbcDocumentStatusStore(this.dataSource, this.config, this.workspaceId);
+        this.taskStore = new JdbcTaskStore(this.dataSource, this.config, this.workspaceId);
+        this.taskStageStore = new JdbcTaskStageStore(this.dataSource, this.config, this.workspaceId);
+        this.taskDocumentStore = new JdbcTaskDocumentStore(this.dataSource, this.config, this.workspaceId);
+        this.llmCacheStore = new JdbcLlmCacheStore(this.dataSource, this.config, this.workspaceId);
         this.trackedDocumentGraphIds = new ConcurrentSkipListSet<>();
         this.documentGraphSnapshotStore = DocumentGraphStateSupport.trackedSnapshotStore(
-            new MySqlDocumentGraphSnapshotStore(this.dataSource, this.config, this.workspaceId),
+            new JdbcDocumentGraphSnapshotStore(this.dataSource, this.config, this.workspaceId),
             trackedDocumentGraphIds
         );
         this.documentGraphJournalStore = DocumentGraphStateSupport.trackedJournalStore(
-            new MySqlDocumentGraphJournalStore(this.dataSource, this.config, this.workspaceId),
+            new JdbcDocumentGraphJournalStore(this.dataSource, this.config, this.workspaceId),
             trackedDocumentGraphIds
         );
-        this.relationAssertionStore = new MySqlRelationAssertionStore(this.dataSource, this.config);
-        this.sourceReplacementStore = new MySqlSourceReplacementStore(this.dataSource, this.config);
-        this.documentValidityStore = new MySqlDocumentValidityStore(this.dataSource, this.config);
-        this.relationProjectionOutbox = new MySqlRelationProjectionOutbox(this.dataSource, this.config);
-        this.relationProjectionStore = new MySqlRelationProjectionStore(this.dataSource, this.config);
+        this.relationAssertionStore = new JdbcRelationAssertionStore(this.dataSource, this.config);
+        this.sourceReplacementStore = new JdbcSourceReplacementStore(this.dataSource, this.config);
+        this.documentValidityStore = new JdbcDocumentValidityStore(this.dataSource, this.config);
+        this.relationProjectionOutbox = new JdbcRelationProjectionOutbox(this.dataSource, this.config);
+        this.relationProjectionStore = new JdbcRelationProjectionStore(this.dataSource, this.config);
     }
 
     @Override
@@ -271,13 +270,13 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
                 deleteWorkspaceRows(connection, "chunks");
                 deleteWorkspaceRows(connection, "documents");
 
-                var connectionAccess = MySqlJdbcConnectionAccess.forConnection(connection);
-                var transactionalDocumentStore = new MySqlDocumentStore(connectionAccess, config, workspaceId);
-                var transactionalChunkStore = new MySqlChunkStore(connectionAccess, config, workspaceId);
-                var transactionalStatusStore = new MySqlDocumentStatusStore(connectionAccess, config, workspaceId);
-                var transactionalTaskDocumentStore = new MySqlTaskDocumentStore(connectionAccess, config, workspaceId);
-                var transactionalSnapshotStore = new MySqlDocumentGraphSnapshotStore(connectionAccess, config, workspaceId);
-                var transactionalJournalStore = new MySqlDocumentGraphJournalStore(connectionAccess, config, workspaceId);
+                var connectionAccess = JdbcConnectionAccess.forConnection(connection);
+                var transactionalDocumentStore = new JdbcDocumentStore(connectionAccess, config, workspaceId);
+                var transactionalChunkStore = new JdbcChunkStore(connectionAccess, config, workspaceId);
+                var transactionalStatusStore = new JdbcDocumentStatusStore(connectionAccess, config, workspaceId);
+                var transactionalTaskDocumentStore = new JdbcTaskDocumentStore(connectionAccess, config, workspaceId);
+                var transactionalSnapshotStore = new JdbcDocumentGraphSnapshotStore(connectionAccess, config, workspaceId);
+                var transactionalJournalStore = new JdbcDocumentGraphJournalStore(connectionAccess, config, workspaceId);
                 for (var document : source.documents()) {
                     transactionalDocumentStore.save(document);
                 }
@@ -304,71 +303,71 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
     public <T> T writeInTransaction(RelationalWriteOperation<T> operation) {
         Objects.requireNonNull(operation, "operation");
         try (var connection = dataSource.getConnection()) {
-            var connectionAccess = MySqlJdbcConnectionAccess.forConnection(connection);
+            var connectionAccess = JdbcConnectionAccess.forConnection(connection);
             return withTransaction(connection, () -> operation.execute(new RelationalStorageView() {
                 @Override
                 public DocumentStore documentStore() {
-                    return new MySqlDocumentStore(connectionAccess, config, workspaceId);
+                    return new JdbcDocumentStore(connectionAccess, config, workspaceId);
                 }
 
                 @Override
                 public ChunkStore chunkStore() {
-                    return new MySqlChunkStore(connectionAccess, config, workspaceId);
+                    return new JdbcChunkStore(connectionAccess, config, workspaceId);
                 }
 
                 @Override
                 public DocumentStatusStore documentStatusStore() {
-                    return new MySqlDocumentStatusStore(connectionAccess, config, workspaceId);
+                    return new JdbcDocumentStatusStore(connectionAccess, config, workspaceId);
                 }
 
                 @Override
                 public DocumentGraphSnapshotStore documentGraphSnapshotStore() {
-                    return new MySqlDocumentGraphSnapshotStore(connectionAccess, config, workspaceId);
+                    return new JdbcDocumentGraphSnapshotStore(connectionAccess, config, workspaceId);
                 }
 
                 @Override
                 public DocumentGraphJournalStore documentGraphJournalStore() {
-                    return new MySqlDocumentGraphJournalStore(connectionAccess, config, workspaceId);
+                    return new JdbcDocumentGraphJournalStore(connectionAccess, config, workspaceId);
                 }
 
                 @Override
                 public TaskStore taskStore() {
-                    return new MySqlTaskStore(connectionAccess, config, workspaceId);
+                    return new JdbcTaskStore(connectionAccess, config, workspaceId);
                 }
 
                 @Override
                 public TaskStageStore taskStageStore() {
-                    return new MySqlTaskStageStore(connectionAccess, config, workspaceId);
+                    return new JdbcTaskStageStore(connectionAccess, config, workspaceId);
                 }
 
                 @Override
                 public TaskDocumentStore taskDocumentStore() {
-                    return new MySqlTaskDocumentStore(connectionAccess, config, workspaceId);
+                    return new JdbcTaskDocumentStore(connectionAccess, config, workspaceId);
                 }
 
                 @Override
                 public Optional<RelationAssertionStore> relationAssertionStore() {
-                    return Optional.of(new MySqlRelationAssertionStore(connectionAccess, config));
+                    return Optional.of(new JdbcRelationAssertionStore(connectionAccess, config));
                 }
 
                 @Override
                 public Optional<SourceReplacementStore> sourceReplacementStore() {
-                    return Optional.of(new MySqlSourceReplacementStore(connectionAccess, config));
+                    return Optional.of(new JdbcSourceReplacementStore(connectionAccess, config));
                 }
 
                 @Override
                 public Optional<DocumentValidityStore> documentValidityStore() {
-                    return Optional.of(new MySqlDocumentValidityStore(connectionAccess, config));
+                    return Optional.of(new JdbcDocumentValidityStore(connectionAccess, config));
                 }
 
                 @Override
                 public Optional<RelationProjectionOutbox> relationProjectionOutbox() {
-                    return Optional.of(new MySqlRelationProjectionOutbox(connectionAccess, config));
+                    return Optional.of(new JdbcRelationProjectionOutbox(connectionAccess, config));
                 }
 
                 @Override
                 public Optional<RelationProjectionStore> relationProjectionStore() {
-                    return Optional.of(new MySqlRelationProjectionStore(connectionAccess, config));
+                    return Optional.of(new JdbcRelationProjectionStore(connectionAccess, config));
                 }
             }));
         } catch (SQLException exception) {

@@ -1,4 +1,4 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
 import io.github.lightrag.api.DocumentStatus;
 import io.github.lightrag.api.WorkspaceScope;
@@ -31,7 +31,7 @@ import java.util.function.Supplier;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @Testcontainers
-class MySqlMilvusNeo4jStorageProviderSdkIntegrationTest {
+class JdbcMilvusNeo4jStorageProviderSdkIntegrationTest {
     private static final Network NETWORK = Network.newNetwork();
     private static final DockerImageName ETCD_IMAGE = DockerImageName.parse("quay.io/coreos/etcd:v3.5.25");
     // MinIO no longer publishes public images; pgsty/minio is the community continuation.
@@ -255,9 +255,9 @@ class MySqlMilvusNeo4jStorageProviderSdkIntegrationTest {
         }
     }
 
-    private static MySqlMilvusNeo4jStorageProvider newProvider(String workspaceId) {
+    private static JdbcMilvusNeo4jStorageProvider newProvider(String workspaceId) {
         var logicalId = UUID.randomUUID().toString().replace("-", "");
-        return new MySqlMilvusNeo4jStorageProvider(
+        return new JdbcMilvusNeo4jStorageProvider(
             new MySqlStorageConfig(
                 MYSQL.getJdbcUrl(),
                 MYSQL.getUsername(),

@@ -1,9 +1,6 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
 import io.github.lightrag.storage.SqlIdentifiers;
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import javax.sql.DataSource;
 import java.sql.Connection;

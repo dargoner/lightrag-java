@@ -1,8 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import io.github.lightrag.api.ChunkGraphStatus;
 import io.github.lightrag.api.ChunkMergeStatus;
@@ -19,23 +16,23 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
-public final class MySqlDocumentGraphJournalStore implements DocumentGraphJournalStore {
-    private final MySqlJdbcConnectionAccess connectionAccess;
+public final class JdbcDocumentGraphJournalStore implements DocumentGraphJournalStore {
+    private final JdbcConnectionAccess connectionAccess;
     private final String documentTableName;
     private final String chunkTableName;
     private final String workspaceId;
     private final JdbcDialect dialect;
 
-    public MySqlDocumentGraphJournalStore(DataSource dataSource, SqlStorageConfig config) {
+    public JdbcDocumentGraphJournalStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlDocumentGraphJournalStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
-        this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
+    public JdbcDocumentGraphJournalStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
+        this(JdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlDocumentGraphJournalStore(
-        MySqlJdbcConnectionAccess connectionAccess,
+    JdbcDocumentGraphJournalStore(
+        JdbcConnectionAccess connectionAccess,
         SqlStorageConfig config,
         String workspaceId
     ) {
@@ -129,10 +126,10 @@ public final class MySqlDocumentGraphJournalStore implements DocumentGraphJourna
                 values.put("snapshot_version", journal.snapshotVersion());
                 values.put("merge_status", journal.mergeStatus().name());
                 values.put("graph_status", journal.graphStatus().name());
-                values.put("expected_entity_keys", MySqlJsonCodec.writeStringList(journal.expectedEntityKeys()));
-                values.put("expected_relation_keys", MySqlJsonCodec.writeStringList(journal.expectedRelationKeys()));
-                values.put("materialized_entity_keys", MySqlJsonCodec.writeStringList(journal.materializedEntityKeys()));
-                values.put("materialized_relation_keys", MySqlJsonCodec.writeStringList(journal.materializedRelationKeys()));
+                values.put("expected_entity_keys", JdbcJsonCodec.writeStringList(journal.expectedEntityKeys()));
+                values.put("expected_relation_keys", JdbcJsonCodec.writeStringList(journal.expectedRelationKeys()));
+                values.put("materialized_entity_keys", JdbcJsonCodec.writeStringList(journal.materializedEntityKeys()));
+                values.put("materialized_relation_keys", JdbcJsonCodec.writeStringList(journal.materializedRelationKeys()));
                 values.put("last_failure_stage", toNullableName(journal.lastFailureStage()));
                 values.put("updated_at", java.sql.Timestamp.from(journal.updatedAt()));
                 values.put("error_message", journal.errorMessage());
@@ -238,10 +235,10 @@ public final class MySqlDocumentGraphJournalStore implements DocumentGraphJourna
         statement.setInt(4, journal.snapshotVersion());
         statement.setString(5, journal.mergeStatus().name());
         statement.setString(6, journal.graphStatus().name());
-        statement.setString(7, MySqlJsonCodec.writeStringList(journal.expectedEntityKeys()));
-        statement.setString(8, MySqlJsonCodec.writeStringList(journal.expectedRelationKeys()));
-        statement.setString(9, MySqlJsonCodec.writeStringList(journal.materializedEntityKeys()));
-        statement.setString(10, MySqlJsonCodec.writeStringList(journal.materializedRelationKeys()));
+        statement.setString(7, JdbcJsonCodec.writeStringList(journal.expectedEntityKeys()));
+        statement.setString(8, JdbcJsonCodec.writeStringList(journal.expectedRelationKeys()));
+        statement.setString(9, JdbcJsonCodec.writeStringList(journal.materializedEntityKeys()));
+        statement.setString(10, JdbcJsonCodec.writeStringList(journal.materializedRelationKeys()));
         statement.setString(11, toNullableName(journal.lastFailureStage()));
         statement.setTimestamp(12, java.sql.Timestamp.from(journal.updatedAt()));
         statement.setString(13, journal.errorMessage());
@@ -271,10 +268,10 @@ public final class MySqlDocumentGraphJournalStore implements DocumentGraphJourna
             resultSet.getInt("snapshot_version"),
             ChunkMergeStatus.valueOf(resultSet.getString("merge_status")),
             ChunkGraphStatus.valueOf(resultSet.getString("graph_status")),
-            MySqlJsonCodec.readStringList(resultSet.getString("expected_entity_keys")),
-            MySqlJsonCodec.readStringList(resultSet.getString("expected_relation_keys")),
-            MySqlJsonCodec.readStringList(resultSet.getString("materialized_entity_keys")),
-            MySqlJsonCodec.readStringList(resultSet.getString("materialized_relation_keys")),
+            JdbcJsonCodec.readStringList(resultSet.getString("expected_entity_keys")),
+            JdbcJsonCodec.readStringList(resultSet.getString("expected_relation_keys")),
+            JdbcJsonCodec.readStringList(resultSet.getString("materialized_entity_keys")),
+            JdbcJsonCodec.readStringList(resultSet.getString("materialized_relation_keys")),
             toFailureStage(resultSet.getString("last_failure_stage")),
             readInstant(resultSet, "updated_at"),
             resultSet.getString("error_message")

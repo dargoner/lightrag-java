@@ -26,8 +26,8 @@ import io.github.lightrag.storage.WorkspaceStorageProvider;
 import io.github.lightrag.storage.arcadedb.ArcadeDbConfig;
 import io.github.lightrag.storage.arcadedb.ArcadeStorageProvider;
 import io.github.lightrag.storage.milvus.MilvusVectorConfig;
-import io.github.lightrag.storage.mysql.MySqlMilvusNeo4jStorageProvider;
-import io.github.lightrag.storage.mysql.MySqlStorageConfig;
+import io.github.lightrag.storage.jdbc.JdbcMilvusNeo4jStorageProvider;
+import io.github.lightrag.storage.jdbc.MySqlStorageConfig;
 import io.github.lightrag.storage.neo4j.Neo4jGraphConfig;
 import io.github.lightrag.storage.neo4j.PostgresNeo4jStorageProvider;
 import io.github.lightrag.storage.postgres.PostgresGraphBackend;
@@ -305,14 +305,14 @@ public class LightRagAutoConfiguration {
                     );
             }
             case MYSQL_MILVUS_NEO4J -> dataSource != null
-                ? new MySqlMilvusNeo4jStorageProvider(
+                ? new JdbcMilvusNeo4jStorageProvider(
                     dataSource,
                     mySqlConfig(properties),
                     milvusConfig(properties),
                     neo4jConfig(properties),
                     snapshotStore
                 )
-                : new MySqlMilvusNeo4jStorageProvider(
+                : new JdbcMilvusNeo4jStorageProvider(
                     mySqlConfig(properties),
                     milvusConfig(properties),
                     neo4jConfig(properties),

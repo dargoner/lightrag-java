@@ -1,9 +1,6 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
 import io.github.lightrag.exception.StorageException;
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
@@ -17,7 +14,7 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
 
-final class MySqlNamedLockManager {
+final class JdbcNamedLockManager {
     private static final int DEFAULT_TIMEOUT_SECONDS = 30;
 
     private final DataSource dataSource;
@@ -26,11 +23,11 @@ final class MySqlNamedLockManager {
     private final String lockName;
     private final String lockTable;
 
-    MySqlNamedLockManager(DataSource dataSource, SqlStorageConfig config) {
+    JdbcNamedLockManager(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    MySqlNamedLockManager(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
+    JdbcNamedLockManager(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.config = Objects.requireNonNull(config, "config");
         this.dialect = config.dialect();

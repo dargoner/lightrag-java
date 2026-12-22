@@ -1,4 +1,4 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -30,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @Testcontainers
-class MySqlStoresTest {
+class JdbcStoresTest {
     @Container
     private static final MySQLContainer<?> MYSQL = newMySqlContainer();
 
@@ -218,12 +218,12 @@ class MySqlStoresTest {
         new MySqlSchemaManager(dataSource, config).bootstrap();
         return new StoreResources(
             dataSource,
-            new MySqlDocumentStore(dataSource, config, workspaceId),
-            new MySqlChunkStore(dataSource, config, workspaceId),
-            new MySqlDocumentStatusStore(dataSource, config, workspaceId),
-            new MySqlTaskStore(dataSource, config, workspaceId),
-            new MySqlTaskStageStore(dataSource, config, workspaceId),
-            new MySqlTaskDocumentStore(dataSource, config, workspaceId)
+            new JdbcDocumentStore(dataSource, config, workspaceId),
+            new JdbcChunkStore(dataSource, config, workspaceId),
+            new JdbcDocumentStatusStore(dataSource, config, workspaceId),
+            new JdbcTaskStore(dataSource, config, workspaceId),
+            new JdbcTaskStageStore(dataSource, config, workspaceId),
+            new JdbcTaskDocumentStore(dataSource, config, workspaceId)
         );
     }
 
@@ -262,12 +262,12 @@ class MySqlStoresTest {
 
     private record StoreResources(
         HikariDataSource dataSource,
-        MySqlDocumentStore documentStore,
-        MySqlChunkStore chunkStore,
-        MySqlDocumentStatusStore statusStore,
-        MySqlTaskStore taskStore,
-        MySqlTaskStageStore taskStageStore,
-        MySqlTaskDocumentStore taskDocumentStore
+        JdbcDocumentStore documentStore,
+        JdbcChunkStore chunkStore,
+        JdbcDocumentStatusStore statusStore,
+        JdbcTaskStore taskStore,
+        JdbcTaskStageStore taskStageStore,
+        JdbcTaskDocumentStore taskDocumentStore
     ) implements AutoCloseable {
         @Override
         public void close() {

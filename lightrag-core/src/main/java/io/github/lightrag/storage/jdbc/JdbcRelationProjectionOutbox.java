@@ -1,8 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import io.github.lightrag.temporal.ProjectionEvent;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
@@ -29,7 +26,7 @@ import java.util.function.Supplier;
  * MySQL projection outbox. Claiming uses {@code FOR UPDATE SKIP LOCKED} inside one transaction and
  * bumps the lease generation, which acts as the fencing token for every completion call.
  */
-public final class MySqlRelationProjectionOutbox implements RelationProjectionOutbox {
+public final class JdbcRelationProjectionOutbox implements RelationProjectionOutbox {
 
     public static final int DEFAULT_MAX_ATTEMPTS = 8;
     public static final Duration BASE_BACKOFF = Duration.ofSeconds(1);
@@ -41,18 +38,18 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
             + "last_error, lease_owner, lease_until, lease_generation, tombstone, dead_letter, "
             + "processed_at, created_at";
 
-    private final MySqlJdbcConnectionAccess connectionAccess;
+    private final JdbcConnectionAccess connectionAccess;
     private final String table;
     private final String revisionTable;
     private final JdbcDialect dialect;
     private final String trueLiteral;
     private final String falseLiteral;
 
-    public MySqlRelationProjectionOutbox(DataSource dataSource, SqlStorageConfig config) {
-        this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config);
+    public JdbcRelationProjectionOutbox(DataSource dataSource, SqlStorageConfig config) {
+        this(JdbcConnectionAccess.forDataSource(dataSource), config);
     }
 
-    MySqlRelationProjectionOutbox(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config) {
+    JdbcRelationProjectionOutbox(JdbcConnectionAccess connectionAccess, SqlStorageConfig config) {
         var storageConfig = Objects.requireNonNull(config, "config");
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.table = storageConfig.qualifiedTableName("relation_projection_outbox");
@@ -146,7 +143,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
         values.put("source_watermark", value.sourceWatermark());
         values.put("projection_version", value.projectionVersion() < 0 ? null : value.projectionVersion());
         values.put("attempts", value.attempts());
-        values.put("next_attempt_at", MySqlTemporalCodec.millis(value.nextAttemptAt()));
+        values.put("next_attempt_at", JdbcTemporalCodec.millis(value.nextAttemptAt()));
         values.put("last_error", null);
         values.put("lease_owner", null);
         values.put("lease_until", null);
@@ -154,7 +151,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
         values.put("tombstone", value.tombstone());
         values.put("dead_letter", false);
         values.put("processed_at", null);
-        values.put("created_at", MySqlTemporalCodec.millis(now));
+        values.put("created_at", JdbcTemporalCodec.millis(now));
         JdbcStatements.insert(connection, table, values, dialect);
     }
 
@@ -185,7 +182,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
                         + " WHERE workspace_id = ? AND event_id = ?"
                 )) {
                     statement.setString(1, leaseOwner);
-                    MySqlTemporalCodec.setInstant(statement, 2, leaseUntil);
+                    JdbcTemporalCodec.setInstant(statement, 2, leaseUntil);
                     statement.setLong(3, generation);
                     statement.setString(4, workspaceId);
                     statement.setString(5, event.eventId());
@@ -215,8 +212,8 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
                 + dialect.selectForUpdateSkipLockedClause()
         )) {
             statement.setString(1, workspaceId);
-            MySqlTemporalCodec.setInstant(statement, 2, now);
-            MySqlTemporalCodec.setInstant(statement, 3, now);
+            JdbcTemporalCodec.setInstant(statement, 2, now);
+            JdbcTemporalCodec.setInstant(statement, 3, now);
             try (ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
                     selected.add(read(resultSet));
@@ -243,8 +240,8 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
                 + dialect.limitClause(batchSize)
         )) {
             statement.setString(1, workspaceId);
-            MySqlTemporalCodec.setInstant(statement, 2, now);
-            MySqlTemporalCodec.setInstant(statement, 3, now);
+            JdbcTemporalCodec.setInstant(statement, 2, now);
+            JdbcTemporalCodec.setInstant(statement, 3, now);
             try (ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
                     candidateIds.add(resultSet.getString(1));
@@ -269,8 +266,8 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
             for (String candidateId : candidateIds) {
                 statement.setString(index++, candidateId);
             }
-            MySqlTemporalCodec.setInstant(statement, index++, now);
-            MySqlTemporalCodec.setInstant(statement, index, now);
+            JdbcTemporalCodec.setInstant(statement, index++, now);
+            JdbcTemporalCodec.setInstant(statement, index, now);
             try (ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
                     ProjectionEvent event = read(resultSet);
@@ -306,7 +303,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
                 statement.setString(2, eventId);
                 statement.setString(3, leaseOwner);
                 statement.setLong(4, leaseGeneration);
-                MySqlTemporalCodec.setInstant(statement, 5, Instant.now());
+                JdbcTemporalCodec.setInstant(statement, 5, Instant.now());
                 try (ResultSet resultSet = statement.executeQuery()) {
                     return resultSet.next();
                 }
@@ -335,7 +332,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
                 statement.setString(2, eventId);
                 statement.setString(3, leaseOwner);
                 statement.setLong(4, leaseGeneration);
-                MySqlTemporalCodec.setInstant(statement, 5, Instant.now());
+                JdbcTemporalCodec.setInstant(statement, 5, Instant.now());
                 try (ResultSet resultSet = statement.executeQuery()) {
                     if (!resultSet.next()) {
                         return Optional.empty();
@@ -367,7 +364,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
                 statement.setString(2, eventId);
                 statement.setString(3, leaseOwner);
                 statement.setLong(4, leaseGeneration);
-                MySqlTemporalCodec.setInstant(statement, 5, Instant.now());
+                JdbcTemporalCodec.setInstant(statement, 5, Instant.now());
                 try (ResultSet resultSet = statement.executeQuery()) {
                     if (!resultSet.next()) {
                         return false;
@@ -383,12 +380,12 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
                     + " AND lease_owner = ? AND lease_generation = ?"
                     + " AND lease_until > ?"
             )) {
-                MySqlTemporalCodec.setInstant(statement, 1, at);
+                JdbcTemporalCodec.setInstant(statement, 1, at);
                 statement.setString(2, workspaceId);
                 statement.setString(3, eventId);
                 statement.setString(4, leaseOwner);
                 statement.setLong(5, leaseGeneration);
-                MySqlTemporalCodec.setInstant(statement, 6, Instant.now());
+                JdbcTemporalCodec.setInstant(statement, 6, Instant.now());
                 if (statement.executeUpdate() == 0) {
                     return false;
                 }
@@ -425,7 +422,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
                 statement.setString(2, eventId);
                 statement.setString(3, leaseOwner);
                 statement.setLong(4, leaseGeneration);
-                MySqlTemporalCodec.setInstant(statement, 5, Instant.now());
+                JdbcTemporalCodec.setInstant(statement, 5, Instant.now());
                 try (ResultSet resultSet = statement.executeQuery()) {
                     if (resultSet.next()) {
                         attempts = resultSet.getInt(1);
@@ -447,14 +444,14 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
                     + " AND lease_until > ?"
             )) {
                 statement.setInt(1, newAttempts);
-                MySqlTemporalCodec.setInstant(statement, 2, retryAt);
+                JdbcTemporalCodec.setInstant(statement, 2, retryAt);
                 dialect.bindString(statement, 3, error);
                 dialect.bindBoolean(statement, 4, deadLetter);
                 statement.setString(5, workspaceId);
                 statement.setString(6, eventId);
                 statement.setString(7, leaseOwner);
                 statement.setLong(8, leaseGeneration);
-                MySqlTemporalCodec.setInstant(statement, 9, Instant.now());
+                JdbcTemporalCodec.setInstant(statement, 9, Instant.now());
                 return statement.executeUpdate() > 0;
             }
         }));
@@ -615,7 +612,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
             resultSet.getString("lease_owner"),
             resultSet.getLong("lease_generation"),
             resultSet.getLong("projection_version"),
-            MySqlTemporalCodec.instant(resultSet, "next_attempt_at"),
+            JdbcTemporalCodec.instant(resultSet, "next_attempt_at"),
             dialect.readBoolean(resultSet, "tombstone")
         );
     }

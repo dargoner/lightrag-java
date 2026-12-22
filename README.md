@@ -132,7 +132,7 @@ Current storage support for task persistence and stage monitoring:
 - `PostgresStorageProvider`
 - `PostgresNeo4jStorageProvider`
 - `PostgresMilvusNeo4jStorageProvider`
-- `MySqlMilvusNeo4jStorageProvider`
+- `JdbcMilvusNeo4jStorageProvider`
 
 ## Multi-Workspace Runtime
 

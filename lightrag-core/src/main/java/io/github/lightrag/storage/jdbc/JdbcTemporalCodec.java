@@ -1,4 +1,4 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import io.github.lightrag.temporal.AssertionEvidence;
@@ -20,14 +20,14 @@ import java.util.Map;
  * Structured JSON columns of the temporal stores. Millisecond epochs keep the encoding lossless;
  * the generic codec keeps this package's JSON configuration identical to the rest of the store set.
  */
-final class MySqlTemporalCodec {
+final class JdbcTemporalCodec {
 
     private static final TypeReference<List<Map<String, Object>>> MAP_LIST = new TypeReference<>() {
     };
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {
     };
 
-    private MySqlTemporalCodec() {
+    private JdbcTemporalCodec() {
     }
 
     static Long millis(Instant value) {
@@ -71,14 +71,14 @@ final class MySqlTemporalCodec {
                 encoded.add(entry);
             }
         }
-        return MySqlJsonCodec.writeJsonValue(encoded);
+        return JdbcJsonCodec.writeJsonValue(encoded);
     }
 
     static List<TimeInterval> readIntervals(String json) {
         if (json == null || json.isBlank()) {
             return List.of();
         }
-        return intervals(MySqlJsonCodec.readJsonValue(json, MAP_LIST));
+        return intervals(JdbcJsonCodec.readJsonValue(json, MAP_LIST));
     }
 
     static String writeParticipants(List<AssertionParticipant> participants) {
@@ -93,7 +93,7 @@ final class MySqlTemporalCodec {
                 encoded.add(entry);
             }
         }
-        return MySqlJsonCodec.writeJsonValue(encoded);
+        return JdbcJsonCodec.writeJsonValue(encoded);
     }
 
     static List<AssertionParticipant> readParticipants(String json) {
@@ -101,7 +101,7 @@ final class MySqlTemporalCodec {
             return List.of();
         }
         List<AssertionParticipant> participants = new ArrayList<>();
-        for (Map<String, Object> entry : MySqlJsonCodec.readJsonValue(json, MAP_LIST)) {
+        for (Map<String, Object> entry : JdbcJsonCodec.readJsonValue(json, MAP_LIST)) {
             participants.add(new AssertionParticipant(
                 text(entry.get("role")),
                 text(entry.get("entityId")),
@@ -127,7 +127,7 @@ final class MySqlTemporalCodec {
                 encoded.add(entry);
             }
         }
-        return MySqlJsonCodec.writeJsonValue(encoded);
+        return JdbcJsonCodec.writeJsonValue(encoded);
     }
 
     static List<AssertionEvidence> readEvidence(String json) {
@@ -135,7 +135,7 @@ final class MySqlTemporalCodec {
             return List.of();
         }
         List<AssertionEvidence> evidence = new ArrayList<>();
-        for (Map<String, Object> entry : MySqlJsonCodec.readJsonValue(json, MAP_LIST)) {
+        for (Map<String, Object> entry : JdbcJsonCodec.readJsonValue(json, MAP_LIST)) {
             evidence.add(new AssertionEvidence(
                 text(entry.get("chunkId")),
                 text(entry.get("documentId")),
@@ -160,7 +160,7 @@ final class MySqlTemporalCodec {
                 encoded.add(entry);
             }
         }
-        return MySqlJsonCodec.writeJsonValue(encoded);
+        return JdbcJsonCodec.writeJsonValue(encoded);
     }
 
     static List<EventCorrection> readCorrections(String json) {
@@ -168,7 +168,7 @@ final class MySqlTemporalCodec {
             return List.of();
         }
         List<EventCorrection> corrections = new ArrayList<>();
-        for (Map<String, Object> entry : MySqlJsonCodec.readJsonValue(json, MAP_LIST)) {
+        for (Map<String, Object> entry : JdbcJsonCodec.readJsonValue(json, MAP_LIST)) {
             corrections.add(new EventCorrection(
                 text(entry.get("field")),
                 text(entry.get("oldValueJson")),
@@ -190,14 +190,14 @@ final class MySqlTemporalCodec {
         encoded.put("validityUnknown", snapshot.validityUnknown());
         encoded.put("documentLifecycleEventId", snapshot.documentLifecycleEventId());
         encoded.put("capturedAt", millis(snapshot.capturedAt()));
-        return MySqlJsonCodec.writeJsonValue(encoded);
+        return JdbcJsonCodec.writeJsonValue(encoded);
     }
 
     static DocumentValiditySnapshot readSnapshot(String json) {
         if (json == null || json.isBlank()) {
             return null;
         }
-        Map<String, Object> entry = MySqlJsonCodec.readJsonValue(json, MAP);
+        Map<String, Object> entry = JdbcJsonCodec.readJsonValue(json, MAP);
         String documentId = text(entry.get("documentId"));
         if (documentId == null) {
             return null;
@@ -214,11 +214,11 @@ final class MySqlTemporalCodec {
     }
 
     static String writeStringList(List<String> values) {
-        return MySqlJsonCodec.writeStringList(values == null ? List.of() : values);
+        return JdbcJsonCodec.writeStringList(values == null ? List.of() : values);
     }
 
     static List<String> readStringList(String json) {
-        return json == null || json.isBlank() ? List.of() : MySqlJsonCodec.readStringList(json);
+        return json == null || json.isBlank() ? List.of() : JdbcJsonCodec.readStringList(json);
     }
 
     private static List<Map<String, Object>> encodedIntervals(List<TimeInterval> windows) {

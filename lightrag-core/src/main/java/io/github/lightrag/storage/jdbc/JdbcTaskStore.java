@@ -1,8 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import io.github.lightrag.api.TaskStatus;
 import io.github.lightrag.api.TaskType;
@@ -16,21 +13,21 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
-public final class MySqlTaskStore implements TaskStore {
-    private final MySqlJdbcConnectionAccess connectionAccess;
+public final class JdbcTaskStore implements TaskStore {
+    private final JdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
     private final JdbcDialect dialect;
 
-    public MySqlTaskStore(DataSource dataSource, SqlStorageConfig config) {
+    public JdbcTaskStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlTaskStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
-        this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
+    public JdbcTaskStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
+        this(JdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlTaskStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
+    JdbcTaskStore(JdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("task");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
@@ -52,7 +49,7 @@ public final class MySqlTaskStore implements TaskStore {
             values.put("summary", record.summary());
             values.put("error_message", record.errorMessage());
             values.put("cancel_requested", record.cancelRequested());
-            values.put("metadata", MySqlJsonCodec.writeStringMap(record.metadata()));
+            values.put("metadata", JdbcJsonCodec.writeStringMap(record.metadata()));
             JdbcStatements.upsert(
                 connection,
                 tableName,
@@ -146,7 +143,7 @@ public final class MySqlTaskStore implements TaskStore {
             resultSet.getString("summary"),
             resultSet.getString("error_message"),
             dialect.readBoolean(resultSet, "cancel_requested"),
-            MySqlJsonCodec.readStringMap(resultSet.getString("metadata"))
+            JdbcJsonCodec.readStringMap(resultSet.getString("metadata"))
         );
     }
 

@@ -1,8 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import io.github.lightrag.storage.LlmCacheStore;
 
@@ -11,21 +8,21 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
-public final class MySqlLlmCacheStore implements LlmCacheStore {
-    private final MySqlJdbcConnectionAccess connectionAccess;
+public final class JdbcLlmCacheStore implements LlmCacheStore {
+    private final JdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
     private final JdbcDialect dialect;
 
-    public MySqlLlmCacheStore(DataSource dataSource, SqlStorageConfig config) {
+    public JdbcLlmCacheStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlLlmCacheStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
-        this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
+    public JdbcLlmCacheStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
+        this(JdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlLlmCacheStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
+    JdbcLlmCacheStore(JdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("llm_cache");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");

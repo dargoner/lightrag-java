@@ -1,4 +1,4 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
 import io.github.lightrag.api.KnowledgeGraphView;
 import io.github.lightrag.api.WorkspaceScope;
@@ -21,7 +21,6 @@ import io.github.lightrag.storage.TaskStageStore;
 import io.github.lightrag.storage.TaskStore;
 import io.github.lightrag.storage.VectorStorageAdapter;
 import io.github.lightrag.storage.VectorStore;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 import io.github.lightrag.storage.milvus.MilvusVectorConfig;
 import io.github.lightrag.storage.milvus.MilvusVectorStorageAdapter;
 import io.github.lightrag.storage.milvus.MilvusVectorStore;
@@ -43,11 +42,11 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
-public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvider, AutoCloseable {
+public final class JdbcMilvusNeo4jStorageProvider implements AtomicStorageProvider, AutoCloseable {
     private static final WorkspaceScope DEFAULT_WORKSPACE = new WorkspaceScope("default");
 
     private final ReentrantReadWriteLock lock;
-    private final MySqlNamedLockManager namedLockManager;
+    private final JdbcNamedLockManager namedLockManager;
     private final ThreadLocal<Boolean> exclusiveNamedLockHeld;
     private final SnapshotStore snapshotStore;
     private final StorageCoordinator coordinator;
@@ -63,7 +62,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
     private final DocumentGraphSnapshotStore documentGraphSnapshotStore;
     private final DocumentGraphJournalStore documentGraphJournalStore;
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         MySqlStorageConfig mySqlConfig,
         MilvusVectorConfig milvusConfig,
         Neo4jGraphConfig neo4jConfig,
@@ -72,7 +71,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         this(mySqlConfig, milvusConfig, neo4jConfig, snapshotStore, DEFAULT_WORKSPACE);
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         MySqlStorageConfig mySqlConfig,
         MilvusVectorConfig milvusConfig,
         Neo4jGraphConfig neo4jConfig,
@@ -82,7 +81,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         this(buildFromConfigs(mySqlConfig, milvusConfig, neo4jConfig, snapshotStore, workspaceScope));
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         DataSource dataSource,
         MySqlStorageConfig mySqlConfig,
         MilvusVectorConfig milvusConfig,
@@ -92,7 +91,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         this(dataSource, mySqlConfig, milvusConfig, neo4jConfig, snapshotStore, DEFAULT_WORKSPACE);
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         DataSource dataSource,
         MySqlStorageConfig mySqlConfig,
         MilvusVectorConfig milvusConfig,
@@ -103,7 +102,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         this(buildFromDataSourceConfigs(dataSource, mySqlConfig, milvusConfig, neo4jConfig, snapshotStore, workspaceScope));
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         DataSource dataSource,
         MySqlStorageConfig mySqlConfig,
         SnapshotStore snapshotStore,
@@ -122,7 +121,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         );
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         DataSource dataSource,
         MySqlStorageConfig mySqlConfig,
         SnapshotStore snapshotStore,
@@ -134,7 +133,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         this(buildFromProjections(dataSource, mySqlConfig, snapshotStore, workspaceScope, graphProjection, vectorProjection, lock));
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         DataSource dataSource,
         MySqlStorageConfig mySqlConfig,
         SnapshotStore snapshotStore,
@@ -145,7 +144,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         this(buildFromAdapters(dataSource, mySqlConfig, snapshotStore, workspaceScope, graphAdapter, vectorAdapter));
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         SqlStorageConfig config,
         MilvusVectorConfig milvusConfig,
         Neo4jGraphConfig neo4jConfig,
@@ -154,7 +153,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         this(config, milvusConfig, neo4jConfig, snapshotStore, DEFAULT_WORKSPACE);
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         SqlStorageConfig config,
         MilvusVectorConfig milvusConfig,
         Neo4jGraphConfig neo4jConfig,
@@ -164,7 +163,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         this(buildFromConfigs(config, milvusConfig, neo4jConfig, snapshotStore, workspaceScope));
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         DataSource dataSource,
         SqlStorageConfig config,
         MilvusVectorConfig milvusConfig,
@@ -174,7 +173,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         this(dataSource, config, milvusConfig, neo4jConfig, snapshotStore, DEFAULT_WORKSPACE);
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         DataSource dataSource,
         SqlStorageConfig config,
         MilvusVectorConfig milvusConfig,
@@ -185,7 +184,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         this(buildFromDataSourceConfigs(dataSource, config, milvusConfig, neo4jConfig, snapshotStore, workspaceScope));
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         DataSource dataSource,
         SqlStorageConfig config,
         SnapshotStore snapshotStore,
@@ -204,7 +203,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         );
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         DataSource dataSource,
         SqlStorageConfig config,
         SnapshotStore snapshotStore,
@@ -216,7 +215,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         this(buildFromProjections(dataSource, config, snapshotStore, workspaceScope, graphProjection, vectorProjection, lock));
     }
 
-    public MySqlMilvusNeo4jStorageProvider(
+    public JdbcMilvusNeo4jStorageProvider(
         DataSource dataSource,
         SqlStorageConfig config,
         SnapshotStore snapshotStore,
@@ -227,7 +226,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         this(buildFromAdapters(dataSource, config, snapshotStore, workspaceScope, graphAdapter, vectorAdapter));
     }
 
-    private MySqlMilvusNeo4jStorageProvider(Components components) {
+    private JdbcMilvusNeo4jStorageProvider(Components components) {
         this.lock = components.lock;
         this.snapshotStore = components.snapshotStore;
         this.coordinator = new StorageCoordinator(
@@ -235,7 +234,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
             components.graphAdapter,
             components.vectorAdapter
         );
-        this.namedLockManager = new MySqlNamedLockManager(
+        this.namedLockManager = new JdbcNamedLockManager(
             components.relationalAdapter.dataSource(),
             components.relationalAdapter.config(),
             components.relationalAdapter.workspaceId()
@@ -378,7 +377,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         SnapshotStore snapshotStore,
         WorkspaceScope workspaceScope
     ) {
-        var relationalAdapter = new MySqlRelationalStorageAdapter(
+        var relationalAdapter = new JdbcRelationalStorageAdapter(
             Objects.requireNonNull(mySqlConfig, "mySqlConfig"),
             Objects.requireNonNull(snapshotStore, "snapshotStore"),
             Objects.requireNonNull(workspaceScope, "workspaceScope")
@@ -405,7 +404,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         SnapshotStore snapshotStore,
         WorkspaceScope workspaceScope
     ) {
-        var relationalAdapter = new MySqlRelationalStorageAdapter(
+        var relationalAdapter = new JdbcRelationalStorageAdapter(
             Objects.requireNonNull(dataSource, "dataSource"),
             Objects.requireNonNull(mySqlConfig, "mySqlConfig"),
             Objects.requireNonNull(snapshotStore, "snapshotStore"),
@@ -434,7 +433,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         VectorProjection vectorProjection,
         ReentrantReadWriteLock lock
     ) {
-        var relationalAdapter = new MySqlRelationalStorageAdapter(
+        var relationalAdapter = new JdbcRelationalStorageAdapter(
             Objects.requireNonNull(dataSource, "dataSource"),
             Objects.requireNonNull(mySqlConfig, "mySqlConfig"),
             Objects.requireNonNull(snapshotStore, "snapshotStore"),
@@ -456,7 +455,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         GraphStorageAdapter graphAdapter,
         VectorStorageAdapter vectorAdapter
     ) {
-        var relationalAdapter = new MySqlRelationalStorageAdapter(
+        var relationalAdapter = new JdbcRelationalStorageAdapter(
             Objects.requireNonNull(dataSource, "dataSource"),
             Objects.requireNonNull(mySqlConfig, "mySqlConfig"),
             Objects.requireNonNull(snapshotStore, "snapshotStore"),
@@ -473,22 +472,22 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
 
     private static Map<String, List<io.github.lightrag.storage.HybridVectorStore.EnrichedVectorRecord>> buildMilvusPayloads(
         VectorStorageAdapter.VectorSnapshot snapshot,
-        MySqlRelationalStorageAdapter relationalAdapter,
+        JdbcRelationalStorageAdapter relationalAdapter,
         GraphStorageAdapter graphAdapter
     ) {
         var relationalSnapshot = relationalAdapter.captureSnapshot();
         var graphSnapshot = graphAdapter.captureSnapshot();
         return Map.of(
             "chunks", HybridVectorPayloads.chunkPayloads(
-                relationalSnapshot.chunks().stream().map(MySqlMilvusNeo4jStorageProvider::toChunk).toList(),
+                relationalSnapshot.chunks().stream().map(JdbcMilvusNeo4jStorageProvider::toChunk).toList(),
                 snapshot.namespaces().getOrDefault("chunks", List.of())
             ),
             "entities", HybridVectorPayloads.entityPayloads(
-                graphSnapshot.entities().stream().map(MySqlMilvusNeo4jStorageProvider::toEntity).toList(),
+                graphSnapshot.entities().stream().map(JdbcMilvusNeo4jStorageProvider::toEntity).toList(),
                 snapshot.namespaces().getOrDefault("entities", List.of())
             ),
             "relations", HybridVectorPayloads.relationPayloads(
-                graphSnapshot.relations().stream().map(MySqlMilvusNeo4jStorageProvider::toRelation).toList(),
+                graphSnapshot.relations().stream().map(JdbcMilvusNeo4jStorageProvider::toRelation).toList(),
                 snapshot.namespaces().getOrDefault("relations", List.of())
             )
         );
@@ -992,7 +991,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
 
     private record Components(
         SnapshotStore snapshotStore,
-        MySqlRelationalStorageAdapter relationalAdapter,
+        JdbcRelationalStorageAdapter relationalAdapter,
         GraphStorageAdapter graphAdapter,
         VectorStorageAdapter vectorAdapter,
         ReentrantReadWriteLock lock

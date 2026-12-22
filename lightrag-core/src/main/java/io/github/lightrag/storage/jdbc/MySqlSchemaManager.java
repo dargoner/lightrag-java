@@ -1,6 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;

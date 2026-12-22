@@ -1,8 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import io.github.lightrag.api.DocumentStatus;
 import io.github.lightrag.storage.DocumentStatusStore;
@@ -14,21 +11,21 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
-public final class MySqlDocumentStatusStore implements DocumentStatusStore {
-    private final MySqlJdbcConnectionAccess connectionAccess;
+public final class JdbcDocumentStatusStore implements DocumentStatusStore {
+    private final JdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
     private final JdbcDialect dialect;
 
-    public MySqlDocumentStatusStore(DataSource dataSource, SqlStorageConfig config) {
+    public JdbcDocumentStatusStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlDocumentStatusStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
-        this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
+    public JdbcDocumentStatusStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
+        this(JdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlDocumentStatusStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
+    JdbcDocumentStatusStore(JdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("document_status");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
@@ -45,7 +42,7 @@ public final class MySqlDocumentStatusStore implements DocumentStatusStore {
             values.put("status", record.status().name());
             values.put("summary", record.summary());
             values.put("error_message", record.errorMessage());
-            values.put("metadata", MySqlJsonCodec.writeObjectMap(record.metadata()));
+            values.put("metadata", JdbcJsonCodec.writeObjectMap(record.metadata()));
             JdbcStatements.upsert(
                 connection,
                 tableName,
@@ -130,7 +127,7 @@ public final class MySqlDocumentStatusStore implements DocumentStatusStore {
             DocumentStatus.valueOf(resultSet.getString("status")),
             resultSet.getString("summary"),
             resultSet.getString("error_message"),
-            resultSet.getString("metadata") == null ? java.util.Map.of() : MySqlJsonCodec.readObjectMap(resultSet.getString("metadata"))
+            resultSet.getString("metadata") == null ? java.util.Map.of() : JdbcJsonCodec.readObjectMap(resultSet.getString("metadata"))
         );
     }
 }

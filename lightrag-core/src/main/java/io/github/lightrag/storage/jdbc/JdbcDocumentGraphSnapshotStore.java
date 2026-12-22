@@ -1,8 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import io.github.lightrag.api.ChunkExtractStatus;
 import io.github.lightrag.api.SnapshotSource;
@@ -18,23 +15,23 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
-public final class MySqlDocumentGraphSnapshotStore implements DocumentGraphSnapshotStore {
-    private final MySqlJdbcConnectionAccess connectionAccess;
+public final class JdbcDocumentGraphSnapshotStore implements DocumentGraphSnapshotStore {
+    private final JdbcConnectionAccess connectionAccess;
     private final String documentTableName;
     private final String chunkTableName;
     private final String workspaceId;
     private final JdbcDialect dialect;
 
-    public MySqlDocumentGraphSnapshotStore(DataSource dataSource, SqlStorageConfig config) {
+    public JdbcDocumentGraphSnapshotStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlDocumentGraphSnapshotStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
-        this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
+    public JdbcDocumentGraphSnapshotStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
+        this(JdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlDocumentGraphSnapshotStore(
-        MySqlJdbcConnectionAccess connectionAccess,
+    JdbcDocumentGraphSnapshotStore(
+        JdbcConnectionAccess connectionAccess,
         SqlStorageConfig config,
         String workspaceId
     ) {
@@ -198,8 +195,8 @@ public final class MySqlDocumentGraphSnapshotStore implements DocumentGraphSnaps
             values.put("chunk_order", chunk.chunkOrder());
             values.put("content_hash", chunk.contentHash());
             values.put("extract_status", chunk.extractStatus().name());
-            values.put("entities", MySqlJsonCodec.writeExtractedEntityList(chunk.entities()));
-            values.put("relations", MySqlJsonCodec.writeExtractedRelationList(chunk.relations()));
+            values.put("entities", JdbcJsonCodec.writeExtractedEntityList(chunk.entities()));
+            values.put("relations", JdbcJsonCodec.writeExtractedRelationList(chunk.relations()));
             values.put("updated_at", java.sql.Timestamp.from(chunk.updatedAt()));
             values.put("error_message", chunk.errorMessage());
             JdbcStatements.upsert(
@@ -271,8 +268,8 @@ public final class MySqlDocumentGraphSnapshotStore implements DocumentGraphSnaps
         statement.setInt(4, chunk.chunkOrder());
         statement.setString(5, chunk.contentHash());
         statement.setString(6, chunk.extractStatus().name());
-        statement.setString(7, MySqlJsonCodec.writeExtractedEntityList(chunk.entities()));
-        statement.setString(8, MySqlJsonCodec.writeExtractedRelationList(chunk.relations()));
+        statement.setString(7, JdbcJsonCodec.writeExtractedEntityList(chunk.entities()));
+        statement.setString(8, JdbcJsonCodec.writeExtractedRelationList(chunk.relations()));
         statement.setTimestamp(9, java.sql.Timestamp.from(chunk.updatedAt()));
         statement.setString(10, chunk.errorMessage());
     }
@@ -297,8 +294,8 @@ public final class MySqlDocumentGraphSnapshotStore implements DocumentGraphSnaps
             resultSet.getInt("chunk_order"),
             resultSet.getString("content_hash"),
             ChunkExtractStatus.valueOf(resultSet.getString("extract_status")),
-            MySqlJsonCodec.readExtractedEntityList(resultSet.getString("entities")),
-            MySqlJsonCodec.readExtractedRelationList(resultSet.getString("relations")),
+            JdbcJsonCodec.readExtractedEntityList(resultSet.getString("entities")),
+            JdbcJsonCodec.readExtractedRelationList(resultSet.getString("relations")),
             readInstant(resultSet, "updated_at"),
             resultSet.getString("error_message")
         );

@@ -1,4 +1,4 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -50,7 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static io.github.lightrag.support.RelationIds.relationId;
 
-class MySqlMilvusNeo4jStorageProviderTest {
+class JdbcMilvusNeo4jStorageProviderTest {
     @Test
     void delegatesMySqlMilvusNeo4jWritesThroughStorageCoordinator() throws Exception {
         try (
@@ -60,7 +60,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
             var config = startedConfig(container);
             new MySqlSchemaManager(dataSource, config).bootstrap();
 
-            var constructor = MySqlMilvusNeo4jStorageProvider.class.getConstructor(
+            var constructor = JdbcMilvusNeo4jStorageProvider.class.getConstructor(
                 javax.sql.DataSource.class,
                 MySqlStorageConfig.class,
                 SnapshotStore.class,
@@ -71,7 +71,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
             var graphAdapter = new RecordingGraphStorageAdapter();
             var vectorAdapter = new RecordingVectorStorageAdapter();
 
-            try (var provider = (MySqlMilvusNeo4jStorageProvider) constructor.newInstance(
+            try (var provider = (JdbcMilvusNeo4jStorageProvider) constructor.newInstance(
                 dataSource,
                 config,
                 new InMemorySnapshotStore(),
@@ -115,7 +115,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
             var vectorAdapter = new RecordingVectorStorageAdapter();
             var expectedRelationId = relationId("entity-1", "entity-2");
 
-            try (var provider = new MySqlMilvusNeo4jStorageProvider(
+            try (var provider = new JdbcMilvusNeo4jStorageProvider(
                 dataSource,
                 config,
                 new InMemorySnapshotStore(),
@@ -171,7 +171,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
             var graphAdapter = new RecordingGraphStorageAdapter();
             var vectorAdapter = new RecordingVectorStorageAdapter();
 
-            try (var provider = new MySqlMilvusNeo4jStorageProvider(
+            try (var provider = new JdbcMilvusNeo4jStorageProvider(
                 dataSource,
                 config,
                 new InMemorySnapshotStore(),
@@ -257,7 +257,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
             )));
             graphProjection.failOnSaveEntity(new IllegalStateException("projection failed"));
 
-            try (var provider = new MySqlMilvusNeo4jStorageProvider(
+            try (var provider = new JdbcMilvusNeo4jStorageProvider(
                 dataSource,
                 config,
                 new InMemorySnapshotStore(),
@@ -345,7 +345,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
                 List.of("seed")
             )));
 
-            try (var provider = new MySqlMilvusNeo4jStorageProvider(
+            try (var provider = new JdbcMilvusNeo4jStorageProvider(
                 dataSource,
                 config,
                 new InMemorySnapshotStore(),
@@ -400,7 +400,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
             var graphAdapter = new RecordingGraphStorageAdapter();
             var vectorAdapter = new RecordingVectorStorageAdapter();
 
-            try (var provider = new MySqlMilvusNeo4jStorageProvider(
+            try (var provider = new JdbcMilvusNeo4jStorageProvider(
                 dataSource,
                 config,
                 new InMemorySnapshotStore(),
@@ -495,7 +495,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
             graphProjection.resetMetrics();
             milvusProjection.resetMetrics();
 
-            try (var provider = new MySqlMilvusNeo4jStorageProvider(
+            try (var provider = new JdbcMilvusNeo4jStorageProvider(
                 dataSource,
                 config,
                 new InMemorySnapshotStore(),
@@ -598,7 +598,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
             var config = startedConfig(container);
             new MySqlSchemaManager(dataSource, config).bootstrap();
 
-            try (var adapter = new MySqlRelationalStorageAdapter(
+            try (var adapter = new JdbcRelationalStorageAdapter(
                 dataSource,
                 config,
                 new InMemorySnapshotStore(),
@@ -710,7 +710,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
                 null
             );
 
-            try (var provider = new MySqlMilvusNeo4jStorageProvider(
+            try (var provider = new JdbcMilvusNeo4jStorageProvider(
                 dataSource,
                 config,
                 new InMemorySnapshotStore(),
@@ -724,7 +724,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
                 provider.documentGraphJournalStore().appendChunks("doc-1", List.of(chunkJournal));
             }
 
-            try (var reopened = new MySqlMilvusNeo4jStorageProvider(
+            try (var reopened = new JdbcMilvusNeo4jStorageProvider(
                 dataSource,
                 config,
                 new InMemorySnapshotStore(),
@@ -768,7 +768,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
                 List.of("seed")
             )));
 
-            try (var provider = new MySqlMilvusNeo4jStorageProvider(
+            try (var provider = new JdbcMilvusNeo4jStorageProvider(
                 dataSource,
                 config,
                 new InMemorySnapshotStore(),
@@ -845,7 +845,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
             var stubView = new KnowledgeGraphView(List.of(), List.of(), true);
             graphProjection.stubKnowledgeGraph(stubView);
 
-            try (var provider = new MySqlMilvusNeo4jStorageProvider(
+            try (var provider = new JdbcMilvusNeo4jStorageProvider(
                 dataSource,
                 config,
                 new InMemorySnapshotStore(),
@@ -902,7 +902,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
         }
     }
 
-    private static final class RecordingGraphProjection implements MySqlMilvusNeo4jStorageProvider.GraphProjection {
+    private static final class RecordingGraphProjection implements JdbcMilvusNeo4jStorageProvider.GraphProjection {
         private final Map<String, GraphStore.EntityRecord> entities = new LinkedHashMap<>();
         private final Map<String, GraphStore.RelationRecord> relations = new LinkedHashMap<>();
         private final List<GraphStore.EntityRecord> savedEntitiesSinceReset = new java.util.ArrayList<>();
@@ -941,13 +941,13 @@ class MySqlMilvusNeo4jStorageProviderTest {
         @Override
         public void saveEntities(List<GraphStore.EntityRecord> entities) {
             savedEntityBatchesSinceReset.add(List.copyOf(entities));
-            MySqlMilvusNeo4jStorageProvider.GraphProjection.super.saveEntities(entities);
+            JdbcMilvusNeo4jStorageProvider.GraphProjection.super.saveEntities(entities);
         }
 
         @Override
         public void saveRelations(List<GraphStore.RelationRecord> relations) {
             savedRelationBatchesSinceReset.add(List.copyOf(relations));
-            MySqlMilvusNeo4jStorageProvider.GraphProjection.super.saveRelations(relations);
+            JdbcMilvusNeo4jStorageProvider.GraphProjection.super.saveRelations(relations);
         }
 
         @Override
@@ -1182,7 +1182,7 @@ class MySqlMilvusNeo4jStorageProviderTest {
     ) implements GraphStorageAdapter.PreImage {
     }
 
-    private static final class RecordingMilvusProjection implements MySqlMilvusNeo4jStorageProvider.VectorProjection {
+    private static final class RecordingMilvusProjection implements JdbcMilvusNeo4jStorageProvider.VectorProjection {
         private final Map<String, LinkedHashMap<String, HybridVectorStore.EnrichedVectorRecord>> namespaces = new LinkedHashMap<>();
         private final AtomicBoolean closed = new AtomicBoolean();
         private final List<String> deletedNamespaces = new java.util.ArrayList<>();

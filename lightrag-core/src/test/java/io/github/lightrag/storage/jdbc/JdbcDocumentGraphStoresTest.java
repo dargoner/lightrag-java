@@ -1,4 +1,4 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -27,7 +27,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @Testcontainers
-class MySqlDocumentGraphStoresTest {
+class JdbcDocumentGraphStoresTest {
     @Container
     private static final MySQLContainer<?> MYSQL = newMySqlContainer();
 
@@ -181,7 +181,7 @@ class MySqlDocumentGraphStoresTest {
 
         try (var dataSource = newDataSource(config)) {
             new MySqlSchemaManager(dataSource, config).bootstrap();
-            var snapshotStore = new MySqlDocumentGraphSnapshotStore(dataSource, config, "default");
+            var snapshotStore = new JdbcDocumentGraphSnapshotStore(dataSource, config, "default");
             var now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
             var snapshot = documentSnapshot("doc-migrated", 1, now);
 
@@ -200,8 +200,8 @@ class MySqlDocumentGraphStoresTest {
         new MySqlSchemaManager(dataSource, config).bootstrap();
         return new StoreResources(
             dataSource,
-            new MySqlDocumentGraphSnapshotStore(dataSource, config, workspaceId),
-            new MySqlDocumentGraphJournalStore(dataSource, config, workspaceId)
+            new JdbcDocumentGraphSnapshotStore(dataSource, config, workspaceId),
+            new JdbcDocumentGraphJournalStore(dataSource, config, workspaceId)
         );
     }
 
@@ -312,8 +312,8 @@ class MySqlDocumentGraphStoresTest {
 
     private record StoreResources(
         HikariDataSource dataSource,
-        MySqlDocumentGraphSnapshotStore snapshotStore,
-        MySqlDocumentGraphJournalStore journalStore
+        JdbcDocumentGraphSnapshotStore snapshotStore,
+        JdbcDocumentGraphJournalStore journalStore
     ) implements AutoCloseable {
         @Override
         public void close() {

@@ -1,4 +1,4 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-public final class MySqlJsonCodec {
+public final class JdbcJsonCodec {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final TypeReference<Map<String, String>> STRING_MAP = new TypeReference<>() {
     };
@@ -26,7 +26,7 @@ public final class MySqlJsonCodec {
         new TypeReference<>() {
         };
 
-    private MySqlJsonCodec() {
+    private JdbcJsonCodec() {
     }
 
     public static String writeStringMap(Map<String, String> value) {

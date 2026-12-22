@@ -9,9 +9,9 @@ import io.github.lightrag.storage.GraphStorageAdapter;
 import io.github.lightrag.storage.GraphStore;
 import io.github.lightrag.storage.SnapshotStore;
 import io.github.lightrag.storage.VectorStorageAdapter;
-import io.github.lightrag.storage.mysql.MySqlMilvusNeo4jStorageProvider;
-import io.github.lightrag.storage.mysql.MySqlSchemaManager;
-import io.github.lightrag.storage.mysql.MySqlStorageConfig;
+import io.github.lightrag.storage.jdbc.JdbcMilvusNeo4jStorageProvider;
+import io.github.lightrag.storage.jdbc.MySqlSchemaManager;
+import io.github.lightrag.storage.jdbc.MySqlStorageConfig;
 import io.github.lightrag.storage.postgres.PostgresStorageConfig;
 import io.github.lightrag.storage.postgres.PostgresStorageProvider;
 import io.github.lightrag.types.Document;
@@ -107,7 +107,7 @@ class LightRagRelationalDocumentGraphPersistenceTest {
             try (var writer = LightRag.builder()
                 .chatModel(new FakeChatModel())
                 .embeddingModel(new FakeEmbeddingModel())
-                .storage(new MySqlMilvusNeo4jStorageProvider(
+                .storage(new JdbcMilvusNeo4jStorageProvider(
                     dataSource,
                     config,
                     new NoopSnapshotStore(),
@@ -122,7 +122,7 @@ class LightRagRelationalDocumentGraphPersistenceTest {
             try (var reader = LightRag.builder()
                 .chatModel(new FakeChatModel())
                 .embeddingModel(new FakeEmbeddingModel())
-                .storage(new MySqlMilvusNeo4jStorageProvider(
+                .storage(new JdbcMilvusNeo4jStorageProvider(
                     dataSource,
                     config,
                     new NoopSnapshotStore(),

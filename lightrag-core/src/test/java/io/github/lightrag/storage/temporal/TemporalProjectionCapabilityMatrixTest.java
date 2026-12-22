@@ -2,7 +2,7 @@ package io.github.lightrag.storage.temporal;
 
 import io.github.lightrag.storage.arcadedb.ArcadeTemporalSupport;
 import io.github.lightrag.storage.falkordb.FalkorDbTemporalProjectionStore;
-import io.github.lightrag.storage.mysql.MySqlRelationProjectionStore;
+import io.github.lightrag.storage.jdbc.JdbcRelationProjectionStore;
 import io.github.lightrag.storage.nebula.NebulaTemporalProjectionStore;
 import io.github.lightrag.storage.neo4j.CypherTemporalProjectionStore;
 import io.github.lightrag.storage.postgres.PostgresAgeTemporalProjectionStore;
@@ -28,7 +28,7 @@ class TemporalProjectionCapabilityMatrixTest {
         assertLevel(CypherTemporalProjectionStore.neo4jCapability(), "neo4j", ProjectionCapabilityLevel.A);
         assertLevel(CypherTemporalProjectionStore.memgraphCapability(), "memgraph", ProjectionCapabilityLevel.A);
         assertLevel(PostgresAgeTemporalProjectionStore.capabilityDescriptor(), "apache-age", ProjectionCapabilityLevel.A);
-        assertLevel(MySqlRelationProjectionStore.capabilityDescriptor(), "mysql-table", ProjectionCapabilityLevel.A);
+        assertLevel(JdbcRelationProjectionStore.capabilityDescriptor(), "mysql-table", ProjectionCapabilityLevel.A);
         assertLevel(PostgresRelationProjectionStore.capabilityDescriptor(), "postgres-table", ProjectionCapabilityLevel.A);
         assertLevel(FalkorDbTemporalProjectionStore.capabilityDescriptor(), "falkordb", ProjectionCapabilityLevel.A);
         assertLevel(NebulaTemporalProjectionStore.capabilityDescriptor(), "nebula", ProjectionCapabilityLevel.C);

@@ -1,8 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import io.github.lightrag.api.TaskStage;
 import io.github.lightrag.api.TaskStageStatus;
@@ -15,21 +12,21 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 
-public final class MySqlTaskStageStore implements TaskStageStore {
-    private final MySqlJdbcConnectionAccess connectionAccess;
+public final class JdbcTaskStageStore implements TaskStageStore {
+    private final JdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
     private final JdbcDialect dialect;
 
-    public MySqlTaskStageStore(DataSource dataSource, SqlStorageConfig config) {
+    public JdbcTaskStageStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlTaskStageStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
-        this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
+    public JdbcTaskStageStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
+        this(JdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlTaskStageStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
+    JdbcTaskStageStore(JdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("task_stage");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");

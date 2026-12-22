@@ -1,8 +1,5 @@
-package io.github.lightrag.storage.mysql;
+package io.github.lightrag.storage.jdbc;
 
-import io.github.lightrag.storage.jdbc.JdbcDialect;
-import io.github.lightrag.storage.jdbc.JdbcStatements;
-import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 
 import io.github.lightrag.storage.ChunkStore;
 
@@ -17,21 +14,21 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
-public final class MySqlChunkStore implements ChunkStore {
-    private final MySqlJdbcConnectionAccess connectionAccess;
+public final class JdbcChunkStore implements ChunkStore {
+    private final JdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
     private final JdbcDialect dialect;
 
-    public MySqlChunkStore(DataSource dataSource, SqlStorageConfig config) {
+    public JdbcChunkStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlChunkStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
-        this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
+    public JdbcChunkStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
+        this(JdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlChunkStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
+    JdbcChunkStore(JdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("chunks");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
@@ -49,7 +46,7 @@ public final class MySqlChunkStore implements ChunkStore {
             values.put("text", record.text());
             values.put("token_count", record.tokenCount());
             values.put("chunk_order", record.order());
-            values.put("metadata", MySqlJsonCodec.writeStringMap(record.metadata()));
+            values.put("metadata", JdbcJsonCodec.writeStringMap(record.metadata()));
             JdbcStatements.upsert(
                 connection,
                 tableName,
@@ -182,7 +179,7 @@ public final class MySqlChunkStore implements ChunkStore {
             resultSet.getString("text"),
             resultSet.getInt("token_count"),
             resultSet.getInt("chunk_order"),
-            MySqlJsonCodec.readStringMap(resultSet.getString("metadata"))
+            JdbcJsonCodec.readStringMap(resultSet.getString("metadata"))
         );
     }
 
