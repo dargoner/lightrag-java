@@ -21,6 +21,7 @@ import io.github.lightrag.storage.TaskStageStore;
 import io.github.lightrag.storage.TaskStore;
 import io.github.lightrag.storage.VectorStorageAdapter;
 import io.github.lightrag.storage.VectorStore;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
 import io.github.lightrag.storage.milvus.MilvusVectorConfig;
 import io.github.lightrag.storage.milvus.MilvusVectorStorageAdapter;
 import io.github.lightrag.storage.milvus.MilvusVectorStore;
@@ -142,6 +143,88 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
         VectorStorageAdapter vectorAdapter
     ) {
         this(buildFromAdapters(dataSource, mySqlConfig, snapshotStore, workspaceScope, graphAdapter, vectorAdapter));
+    }
+
+    public MySqlMilvusNeo4jStorageProvider(
+        SqlStorageConfig config,
+        MilvusVectorConfig milvusConfig,
+        Neo4jGraphConfig neo4jConfig,
+        SnapshotStore snapshotStore
+    ) {
+        this(config, milvusConfig, neo4jConfig, snapshotStore, DEFAULT_WORKSPACE);
+    }
+
+    public MySqlMilvusNeo4jStorageProvider(
+        SqlStorageConfig config,
+        MilvusVectorConfig milvusConfig,
+        Neo4jGraphConfig neo4jConfig,
+        SnapshotStore snapshotStore,
+        WorkspaceScope workspaceScope
+    ) {
+        this(buildFromConfigs(config, milvusConfig, neo4jConfig, snapshotStore, workspaceScope));
+    }
+
+    public MySqlMilvusNeo4jStorageProvider(
+        DataSource dataSource,
+        SqlStorageConfig config,
+        MilvusVectorConfig milvusConfig,
+        Neo4jGraphConfig neo4jConfig,
+        SnapshotStore snapshotStore
+    ) {
+        this(dataSource, config, milvusConfig, neo4jConfig, snapshotStore, DEFAULT_WORKSPACE);
+    }
+
+    public MySqlMilvusNeo4jStorageProvider(
+        DataSource dataSource,
+        SqlStorageConfig config,
+        MilvusVectorConfig milvusConfig,
+        Neo4jGraphConfig neo4jConfig,
+        SnapshotStore snapshotStore,
+        WorkspaceScope workspaceScope
+    ) {
+        this(buildFromDataSourceConfigs(dataSource, config, milvusConfig, neo4jConfig, snapshotStore, workspaceScope));
+    }
+
+    public MySqlMilvusNeo4jStorageProvider(
+        DataSource dataSource,
+        SqlStorageConfig config,
+        SnapshotStore snapshotStore,
+        WorkspaceScope workspaceScope,
+        GraphProjection graphProjection,
+        VectorProjection vectorProjection
+    ) {
+        this(
+            dataSource,
+            config,
+            snapshotStore,
+            workspaceScope,
+            graphProjection,
+            vectorProjection,
+            new ReentrantReadWriteLock(true)
+        );
+    }
+
+    public MySqlMilvusNeo4jStorageProvider(
+        DataSource dataSource,
+        SqlStorageConfig config,
+        SnapshotStore snapshotStore,
+        WorkspaceScope workspaceScope,
+        GraphProjection graphProjection,
+        VectorProjection vectorProjection,
+        ReentrantReadWriteLock lock
+    ) {
+        this(buildFromProjections(dataSource, config, snapshotStore, workspaceScope, graphProjection, vectorProjection, lock));
+    }
+
+    public MySqlMilvusNeo4jStorageProvider(
+        DataSource dataSource,
+        SqlStorageConfig config,
+        SnapshotStore snapshotStore,
+        WorkspaceScope workspaceScope,
+        GraphStorageAdapter graphAdapter,
+        VectorStorageAdapter vectorAdapter
+    ) {
+        this(buildFromAdapters(dataSource, config, snapshotStore, workspaceScope, graphAdapter, vectorAdapter));
     }
 
     private MySqlMilvusNeo4jStorageProvider(Components components) {
@@ -289,7 +372,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
     }
 
     private static Components buildFromConfigs(
-        MySqlStorageConfig mySqlConfig,
+        SqlStorageConfig mySqlConfig,
         MilvusVectorConfig milvusConfig,
         Neo4jGraphConfig neo4jConfig,
         SnapshotStore snapshotStore,
@@ -316,7 +399,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
 
     private static Components buildFromDataSourceConfigs(
         DataSource dataSource,
-        MySqlStorageConfig mySqlConfig,
+        SqlStorageConfig mySqlConfig,
         MilvusVectorConfig milvusConfig,
         Neo4jGraphConfig neo4jConfig,
         SnapshotStore snapshotStore,
@@ -344,7 +427,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
 
     private static Components buildFromProjections(
         DataSource dataSource,
-        MySqlStorageConfig mySqlConfig,
+        SqlStorageConfig mySqlConfig,
         SnapshotStore snapshotStore,
         WorkspaceScope workspaceScope,
         GraphProjection graphProjection,
@@ -367,7 +450,7 @@ public final class MySqlMilvusNeo4jStorageProvider implements AtomicStorageProvi
 
     private static Components buildFromAdapters(
         DataSource dataSource,
-        MySqlStorageConfig mySqlConfig,
+        SqlStorageConfig mySqlConfig,
         SnapshotStore snapshotStore,
         WorkspaceScope workspaceScope,
         GraphStorageAdapter graphAdapter,

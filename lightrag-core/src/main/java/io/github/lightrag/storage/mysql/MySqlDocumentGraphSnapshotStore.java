@@ -1,5 +1,9 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.JdbcDialect;
+import io.github.lightrag.storage.jdbc.JdbcStatements;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import io.github.lightrag.api.ChunkExtractStatus;
 import io.github.lightrag.api.SnapshotSource;
 import io.github.lightrag.api.SnapshotStatus;
@@ -19,51 +23,51 @@ public final class MySqlDocumentGraphSnapshotStore implements DocumentGraphSnaps
     private final String documentTableName;
     private final String chunkTableName;
     private final String workspaceId;
+    private final JdbcDialect dialect;
 
-    public MySqlDocumentGraphSnapshotStore(DataSource dataSource, MySqlStorageConfig config) {
+    public MySqlDocumentGraphSnapshotStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlDocumentGraphSnapshotStore(DataSource dataSource, MySqlStorageConfig config, String workspaceId) {
+    public MySqlDocumentGraphSnapshotStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
     MySqlDocumentGraphSnapshotStore(
         MySqlJdbcConnectionAccess connectionAccess,
-        MySqlStorageConfig config,
+        SqlStorageConfig config,
         String workspaceId
     ) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.documentTableName = Objects.requireNonNull(config, "config").qualifiedTableName("document_graph_snapshots");
         this.chunkTableName = config.qualifiedTableName("chunk_graph_snapshots");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
+        this.dialect = config.dialect();
     }
 
     @Override
     public void saveDocument(DocumentGraphSnapshot snapshot) {
         var value = Objects.requireNonNull(snapshot, "snapshot");
         connectionAccess.withConnection(connection -> {
-            try (var statement = connection.prepareStatement(
-                """
-                INSERT INTO %s (
-                    workspace_id, document_id, version, status, source, chunk_count, created_at, updated_at, error_message
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    version = VALUES(version),
-                    status = VALUES(status),
-                    source = VALUES(source),
-                    chunk_count = VALUES(chunk_count),
-                    created_at = VALUES(created_at),
-                    updated_at = VALUES(updated_at),
-                    error_message = VALUES(error_message)
-                """.formatted(documentTableName)
-            )) {
-                statement.setString(1, workspaceId);
-                bindDocumentSnapshot(statement, value);
-                statement.executeUpdate();
-                return null;
-            }
+            var values = new java.util.LinkedHashMap<String, Object>();
+            values.put("workspace_id", workspaceId);
+            values.put("document_id", value.documentId());
+            values.put("version", value.version());
+            values.put("status", value.status().name());
+            values.put("source", value.source().name());
+            values.put("chunk_count", value.chunkCount());
+            values.put("created_at", java.sql.Timestamp.from(value.createdAt()));
+            values.put("updated_at", java.sql.Timestamp.from(value.updatedAt()));
+            values.put("error_message", value.errorMessage());
+            JdbcStatements.upsert(
+                connection,
+                documentTableName,
+                List.of("workspace_id", "document_id"),
+                List.of("version", "status", "source", "chunk_count", "created_at", "updated_at", "error_message"),
+                values,
+                dialect
+            );
+            return null;
         });
     }
 
@@ -186,28 +190,27 @@ public final class MySqlDocumentGraphSnapshotStore implements DocumentGraphSnaps
         if (chunks.isEmpty()) {
             return;
         }
-        try (var statement = connection.prepareStatement(
-            """
-            INSERT INTO %s (
-                workspace_id, document_id, chunk_id, chunk_order, content_hash, extract_status,
-                entities, relations, updated_at, error_message
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE
-                chunk_order = VALUES(chunk_order),
-                content_hash = VALUES(content_hash),
-                extract_status = VALUES(extract_status),
-                entities = VALUES(entities),
-                relations = VALUES(relations),
-                updated_at = VALUES(updated_at),
-                error_message = VALUES(error_message)
-            """.formatted(chunkTableName)
-        )) {
-            for (var chunk : chunks) {
-                statement.setString(1, workspaceId);
-                bindChunkSnapshot(statement, chunk);
-                statement.executeUpdate();
-            }
+        for (var chunk : chunks) {
+            var values = new java.util.LinkedHashMap<String, Object>();
+            values.put("workspace_id", workspaceId);
+            values.put("document_id", chunk.documentId());
+            values.put("chunk_id", chunk.chunkId());
+            values.put("chunk_order", chunk.chunkOrder());
+            values.put("content_hash", chunk.contentHash());
+            values.put("extract_status", chunk.extractStatus().name());
+            values.put("entities", MySqlJsonCodec.writeExtractedEntityList(chunk.entities()));
+            values.put("relations", MySqlJsonCodec.writeExtractedRelationList(chunk.relations()));
+            values.put("updated_at", java.sql.Timestamp.from(chunk.updatedAt()));
+            values.put("error_message", chunk.errorMessage());
+            JdbcStatements.upsert(
+                connection,
+                chunkTableName,
+                List.of("workspace_id", "document_id", "chunk_id"),
+                List.of("chunk_order", "content_hash", "extract_status", "entities", "relations",
+                    "updated_at", "error_message"),
+                values,
+                dialect
+            );
         }
     }
 

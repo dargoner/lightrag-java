@@ -1,5 +1,9 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.JdbcDialect;
+import io.github.lightrag.storage.jdbc.JdbcStatements;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import io.github.lightrag.temporal.AssertionCursor;
 import io.github.lightrag.temporal.AssertionEvidence;
 import io.github.lightrag.temporal.AssertionPage;
@@ -29,7 +33,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -79,12 +82,13 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
     private final String linkTable;
     private final String retractionTable;
     private final String replacementTable;
+    private final JdbcDialect dialect;
 
-    public MySqlRelationAssertionStore(DataSource dataSource, MySqlStorageConfig config) {
+    public MySqlRelationAssertionStore(DataSource dataSource, SqlStorageConfig config) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config);
     }
 
-    MySqlRelationAssertionStore(MySqlJdbcConnectionAccess connectionAccess, MySqlStorageConfig config) {
+    MySqlRelationAssertionStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         var storageConfig = Objects.requireNonNull(config, "config");
         this.assertionTable = storageConfig.qualifiedTableName("relation_assertion");
@@ -93,6 +97,7 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
         this.linkTable = storageConfig.qualifiedTableName("assertion_supersede_link");
         this.retractionTable = storageConfig.qualifiedTableName("relation_assertion_retraction");
         this.replacementTable = storageConfig.qualifiedTableName("relation_source_replacement");
+        this.dialect = storageConfig.dialect();
     }
 
     @Override
@@ -265,7 +270,8 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
         sql.and("(retracted_at_ms IS NULL OR retracted_at_ms > ?)", knownAt);
         if (overlap != null) {
             sql.and(
-                "(time_unknown = TRUE OR (time_kind <> 'TIMELESS' AND valid_from_ms IS NOT NULL"
+                "(time_unknown = " + dialect.booleanLiteral(true)
+                    + " OR (time_kind <> 'TIMELESS' AND valid_from_ms IS NOT NULL"
                     + " AND (? IS NULL OR valid_from_ms < ?)"
                     + " AND (valid_to_ms IS NULL OR valid_to_ms > ?)))",
                 MySqlTemporalCodec.millis(overlap.to()),
@@ -419,34 +425,8 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
         if (limit <= 0) {
             throw new IllegalArgumentException("limit must be positive");
         }
-        return connectionAccess.withConnection(connection -> {
-            try (PreparedStatement statement = connection.prepareStatement(
-                """
-                DELETE FROM %s
-                WHERE (workspace_id, assertion_id) IN (
-                    SELECT picked.workspace_id, picked.assertion_id
-                    FROM (
-                        SELECT r.workspace_id AS workspace_id, r.assertion_id AS assertion_id
-                        FROM %s r
-                        LEFT JOIN %s s
-                          ON s.workspace_id = r.workspace_id
-                         AND s.operation_id = r.operation_id
-                        WHERE r.workspace_id = ?
-                          AND r.operation_id IS NOT NULL
-                          AND r.retracted_at_ms < ?
-                          AND s.operation_id IS NULL
-                        ORDER BY r.retracted_at_ms, r.assertion_id
-                        LIMIT ?
-                    ) picked
-                )
-                """.formatted(retractionTable, retractionTable, replacementTable)
-            )) {
-                statement.setString(1, workspaceId);
-                MySqlTemporalCodec.setInstant(statement, 2, cutoff);
-                statement.setInt(3, limit);
-                return (long) statement.executeUpdate();
-            }
-        });
+        return connectionAccess.withConnection(connection ->
+            deleteSourceReplacementAudits(connection, workspaceId, cutoff, limit));
     }
 
     @Override
@@ -455,32 +435,8 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
         if (limit <= 0) {
             throw new IllegalArgumentException("limit must be positive");
         }
-        return connectionAccess.withConnection(connection -> {
-            try (PreparedStatement statement = connection.prepareStatement(
-                """
-                DELETE FROM %s
-                WHERE (workspace_id, assertion_id) IN (
-                    SELECT picked.workspace_id, picked.assertion_id
-                    FROM (
-                        SELECT r.workspace_id AS workspace_id, r.assertion_id AS assertion_id
-                        FROM %s r
-                        LEFT JOIN %s s
-                          ON s.workspace_id = r.workspace_id
-                         AND s.operation_id = r.operation_id
-                        WHERE r.operation_id IS NOT NULL
-                          AND r.retracted_at_ms < ?
-                          AND s.operation_id IS NULL
-                        ORDER BY r.retracted_at_ms, r.assertion_id
-                        LIMIT ?
-                    ) picked
-                )
-                """.formatted(retractionTable, retractionTable, replacementTable)
-            )) {
-                MySqlTemporalCodec.setInstant(statement, 1, cutoff);
-                statement.setInt(2, limit);
-                return (long) statement.executeUpdate();
-            }
-        });
+        return connectionAccess.withConnection(connection ->
+            deleteSourceReplacementAudits(connection, null, cutoff, limit));
     }
 
     @Override
@@ -671,7 +627,10 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
                 insertAssertion(connection, candidate);
                 insertChildren(connection, candidate);
                 stored = candidate;
-            } catch (SQLIntegrityConstraintViolationException duplicateKey) {
+            } catch (SQLException duplicateKey) {
+                if (!JdbcStatements.isDuplicateKey(duplicateKey)) {
+                    throw duplicateKey;
+                }
                 RelationAssertion winner = findByIdempotency(
                     connection, assertion.workspaceId(), assertion.idempotencyKey()
                 );
@@ -706,47 +665,47 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
             assertionTable, COLUMNS
         ))) {
             int index = 1;
-            statement.setString(index++, assertion.workspaceId());
-            statement.setString(index++, assertion.assertionId());
-            statement.setString(index++, assertion.factId());
+            dialect.bindString(statement, index++, assertion.workspaceId());
+            dialect.bindString(statement, index++, assertion.assertionId());
+            dialect.bindString(statement, index++, assertion.factId());
             statement.setInt(index++, assertion.versionNo());
-            statement.setString(index++, assertion.idempotencyKey());
-            statement.setString(index++, assertion.ontologyVersion());
-            statement.setString(index++, assertion.contractHash());
-            statement.setString(index++, assertion.relationType());
-            statement.setString(index++, assertion.directionality().name());
-            statement.setString(index++, assertion.subject().entityId());
-            statement.setString(index++, assertion.object().entityId());
+            dialect.bindString(statement, index++, assertion.idempotencyKey());
+            dialect.bindString(statement, index++, assertion.ontologyVersion());
+            dialect.bindString(statement, index++, assertion.contractHash());
+            dialect.bindString(statement, index++, assertion.relationType());
+            dialect.bindString(statement, index++, assertion.directionality().name());
+            dialect.bindString(statement, index++, assertion.subject().entityId());
+            dialect.bindString(statement, index++, assertion.object().entityId());
             MySqlTemporalCodec.setInstant(statement, index++, assertion.validFrom());
             MySqlTemporalCodec.setInstant(statement, index++, assertion.validTo());
             MySqlTemporalCodec.setInstant(statement, index++, assertion.textValidFrom());
             MySqlTemporalCodec.setInstant(statement, index++, assertion.textValidTo());
-            statement.setString(index++, null);
-            statement.setString(index++, null);
-            statement.setString(index++, assertion.timeKind().name());
-            statement.setString(index++, assertion.timePrecision().name());
-            statement.setString(index++, assertion.timeZone());
-            statement.setBoolean(index++, assertion.timeUnknown());
-            statement.setString(index++, assertion.validitySource().name());
-            statement.setString(index++, MySqlTemporalCodec.writeSnapshot(assertion.documentValiditySnapshot()));
-            statement.setString(index++, assertion.documentLifecycleEventId());
-            statement.setString(index++, assertion.sourceProvisionId());
-            statement.setBoolean(index++, assertion.provisionUnresolved());
+            dialect.bindString(statement, index++, null);
+            dialect.bindString(statement, index++, null);
+            dialect.bindString(statement, index++, assertion.timeKind().name());
+            dialect.bindString(statement, index++, assertion.timePrecision().name());
+            dialect.bindString(statement, index++, assertion.timeZone());
+            dialect.bindBoolean(statement, index++, assertion.timeUnknown());
+            dialect.bindString(statement, index++, assertion.validitySource().name());
+            dialect.bindString(statement, index++, MySqlTemporalCodec.writeSnapshot(assertion.documentValiditySnapshot()));
+            dialect.bindString(statement, index++, assertion.documentLifecycleEventId());
+            dialect.bindString(statement, index++, assertion.sourceProvisionId());
+            dialect.bindBoolean(statement, index++, assertion.provisionUnresolved());
             MySqlTemporalCodec.setInstant(statement, index++, assertion.recordedAt());
             MySqlTemporalCodec.setInstant(statement, index++, assertion.supersededAt());
             MySqlTemporalCodec.setInstant(statement, index++, assertion.retractedAt());
-            statement.setString(index++, assertion.status().name());
-            statement.setString(index++, assertion.endReason() == null ? null : assertion.endReason().name());
+            dialect.bindString(statement, index++, assertion.status().name());
+            dialect.bindString(statement, index++, assertion.endReason() == null ? null : assertion.endReason().name());
             statement.setDouble(index++, assertion.confidence());
-            statement.setString(index++, assertion.description());
+            dialect.bindString(statement, index++, assertion.description());
             Object keywords = assertion.attributes().get("keywords");
-            statement.setString(index++, keywords == null ? null : String.valueOf(keywords));
-            statement.setString(index++, MySqlJsonCodec.writeObjectMap(assertion.attributes()));
-            statement.setString(index++, assertion.sourceDocumentId());
-            statement.setString(index++, assertion.sourceRevisionId());
-            statement.setString(index++, assertion.sourceChunkId());
-            statement.setString(index++, assertion.projectionState().name());
-            statement.setString(index++, assertion.projectedEdgeId());
+            dialect.bindString(statement, index++, keywords == null ? null : String.valueOf(keywords));
+            dialect.bindString(statement, index++, MySqlJsonCodec.writeObjectMap(assertion.attributes()));
+            dialect.bindString(statement, index++, assertion.sourceDocumentId());
+            dialect.bindString(statement, index++, assertion.sourceRevisionId());
+            dialect.bindString(statement, index++, assertion.sourceChunkId());
+            dialect.bindString(statement, index++, assertion.projectionState().name());
+            dialect.bindString(statement, index++, assertion.projectedEdgeId());
             MySqlTemporalCodec.setInstant(statement, index, assertion.projectedAt());
             statement.executeUpdate();
         }
@@ -772,31 +731,25 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
                 statement.executeBatch();
             }
         }
-        if (!assertion.evidence().isEmpty()) {
-            try (PreparedStatement statement = connection.prepareStatement(
-                """
-                INSERT INTO %s (
-                    workspace_id, assertion_id, chunk_id, document_id, quote, start_offset,
-                    end_offset, confidence, source_file
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE confidence = VALUES(confidence), quote = VALUES(quote)
-                """.formatted(evidenceTable)
-            )) {
-                for (AssertionEvidence evidence : assertion.evidence()) {
-                    statement.setString(1, assertion.workspaceId());
-                    statement.setString(2, assertion.assertionId());
-                    statement.setString(3, evidence.chunkId());
-                    statement.setString(4, evidence.documentId());
-                    statement.setString(5, evidence.quote());
-                    statement.setInt(6, evidence.startOffset());
-                    statement.setInt(7, evidence.endOffset());
-                    statement.setDouble(8, evidence.confidence());
-                    statement.setString(9, evidence.sourceFile());
-                    statement.addBatch();
-                }
-                statement.executeBatch();
-            }
+        for (AssertionEvidence evidence : assertion.evidence()) {
+            var values = new LinkedHashMap<String, Object>();
+            values.put("workspace_id", assertion.workspaceId());
+            values.put("assertion_id", assertion.assertionId());
+            values.put("chunk_id", evidence.chunkId());
+            values.put("document_id", evidence.documentId());
+            values.put("quote", evidence.quote());
+            values.put("start_offset", evidence.startOffset());
+            values.put("end_offset", evidence.endOffset());
+            values.put("confidence", evidence.confidence());
+            values.put("source_file", evidence.sourceFile());
+            JdbcStatements.upsert(
+                connection,
+                evidenceTable,
+                List.of("workspace_id", "assertion_id", "chunk_id", "start_offset"),
+                List.of("confidence", "quote"),
+                values,
+                dialect
+            );
         }
     }
 
@@ -833,7 +786,7 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
         String statementSql = "SELECT " + ALIASED_COLUMNS
             + " FROM " + table + " a WHERE " + sql.clause()
             + " ORDER BY a.recorded_at_ms, a.assertion_id"
-            + (limit > 0 ? " LIMIT " + limit : "");
+            + (limit > 0 ? dialect.limitClause(limit) : "");
         List<RelationAssertion.Builder> builders = new ArrayList<>();
         List<String> ids = new ArrayList<>();
         try (PreparedStatement statement = connection.prepareStatement(statementSql)) {
@@ -1021,13 +974,19 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
             FROM %s
             WHERE workspace_id = ?
               AND fact_id = ?
-            ORDER BY version_no DESC
-            LIMIT 1
+              AND version_no = (
+                  SELECT MAX(version_no)
+                  FROM %s
+                  WHERE workspace_id = ?
+                    AND fact_id = ?
+              )
             FOR UPDATE
-            """.formatted(assertionTable)
+            """.formatted(assertionTable, assertionTable)
         )) {
             statement.setString(1, workspaceId);
             statement.setString(2, factId);
+            statement.setString(3, workspaceId);
+            statement.setString(4, factId);
             try (ResultSet resultSet = statement.executeQuery()) {
                 return resultSet.next() ? resultSet.getInt(1) + 1 : 1;
             }
@@ -1070,49 +1029,46 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
 
     private boolean reaches(Connection connection, String workspaceId, String from, String to)
         throws SQLException {
+        Map<String, List<String>> adjacency = new LinkedHashMap<>();
         try (PreparedStatement statement = connection.prepareStatement(
-            """
-            WITH RECURSIVE chain (assertion_id) AS (
-                SELECT next_assertion_id
-                FROM %s
-                WHERE workspace_id = ?
-                  AND previous_assertion_id = ?
-                UNION
-                SELECT link.next_assertion_id
-                FROM %s link
-                JOIN chain ON link.previous_assertion_id = chain.assertion_id
-                WHERE link.workspace_id = ?
-            )
-            SELECT 1 FROM chain WHERE assertion_id = ? LIMIT 1
-            """.formatted(linkTable, linkTable)
+            "SELECT previous_assertion_id, next_assertion_id FROM " + linkTable
+                + " WHERE workspace_id = ?"
         )) {
             statement.setString(1, workspaceId);
-            statement.setString(2, from);
-            statement.setString(3, workspaceId);
-            statement.setString(4, to);
             try (ResultSet resultSet = statement.executeQuery()) {
-                return resultSet.next();
+                while (resultSet.next()) {
+                    adjacency.computeIfAbsent(resultSet.getString(1), ignored -> new ArrayList<>())
+                        .add(resultSet.getString(2));
+                }
             }
         }
+        var queue = new java.util.ArrayDeque<String>();
+        var visited = new java.util.HashSet<String>();
+        queue.add(from);
+        visited.add(from);
+        while (!queue.isEmpty()) {
+            String current = queue.removeFirst();
+            for (String next : adjacency.getOrDefault(current, List.of())) {
+                if (next.equals(to)) {
+                    return true;
+                }
+                if (visited.add(next)) {
+                    queue.addLast(next);
+                }
+            }
+        }
+        return false;
     }
 
     private void insertLink(Connection connection, SupersedeLink link) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
-            """
-            INSERT IGNORE INTO %s (
-                workspace_id, previous_assertion_id, next_assertion_id, linked_at_ms,
-                link_reason, supersede_op_id
-            ) VALUES (?, ?, ?, ?, ?, ?)
-            """.formatted(linkTable)
-        )) {
-            statement.setString(1, link.workspaceId());
-            statement.setString(2, link.previousAssertionId());
-            statement.setString(3, link.nextAssertionId());
-            MySqlTemporalCodec.setInstant(statement, 4, link.linkedAt());
-            statement.setString(5, link.reason());
-            statement.setString(6, link.supersedeOpId());
-            statement.executeUpdate();
-        }
+        var values = new LinkedHashMap<String, Object>();
+        values.put("workspace_id", link.workspaceId());
+        values.put("previous_assertion_id", link.previousAssertionId());
+        values.put("next_assertion_id", link.nextAssertionId());
+        values.put("linked_at_ms", MySqlTemporalCodec.millis(link.linkedAt()));
+        values.put("link_reason", link.reason());
+        values.put("supersede_op_id", link.supersedeOpId());
+        JdbcStatements.insertIfAbsent(connection, linkTable, values, dialect);
     }
 
     private void applySupersede(Connection connection, String workspaceId, String assertionId, Instant at)
@@ -1159,26 +1115,54 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
      * convergence from rewriting audit history.
      */
     private void insertRetraction(Connection connection, AssertionRetraction retraction) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
-            """
-            INSERT INTO %s (
-                workspace_id, assertion_id, retracted_at_ms, reason, actor, task_id, operation_id,
-                recorded_at_ms
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE assertion_id = assertion_id
-            """.formatted(retractionTable)
-        )) {
-            statement.setString(1, retraction.workspaceId());
-            statement.setString(2, retraction.assertionId());
-            MySqlTemporalCodec.setInstant(statement, 3, retraction.retractedAt());
-            statement.setString(4, retraction.audit().reason());
-            statement.setString(5, retraction.audit().actor());
-            statement.setString(6, retraction.audit().taskId());
-            statement.setString(7, retraction.audit().operationId());
-            MySqlTemporalCodec.setInstant(statement, 8, Instant.now());
-            statement.executeUpdate();
+        var values = new LinkedHashMap<String, Object>();
+        values.put("workspace_id", retraction.workspaceId());
+        values.put("assertion_id", retraction.assertionId());
+        values.put("retracted_at_ms", MySqlTemporalCodec.millis(retraction.retractedAt()));
+        values.put("reason", retraction.audit().reason());
+        values.put("actor", retraction.audit().actor());
+        values.put("task_id", retraction.audit().taskId());
+        values.put("operation_id", retraction.audit().operationId());
+        values.put("recorded_at_ms", MySqlTemporalCodec.millis(Instant.now()));
+        JdbcStatements.insertIfAbsent(connection, retractionTable, values, dialect);
+    }
+
+    private long deleteSourceReplacementAudits(
+        Connection connection,
+        String workspaceId,
+        Instant cutoff,
+        int limit
+    ) throws SQLException {
+        String sql = "SELECT r.workspace_id, r.assertion_id FROM " + retractionTable + " r"
+            + " LEFT JOIN " + replacementTable + " s"
+            + " ON s.workspace_id = r.workspace_id AND s.operation_id = r.operation_id"
+            + " WHERE " + (workspaceId == null ? "" : "r.workspace_id = ? AND ")
+            + "r.operation_id IS NOT NULL AND r.retracted_at_ms < ? AND s.operation_id IS NULL"
+            + " ORDER BY r.retracted_at_ms, r.assertion_id" + dialect.limitClause(limit);
+        List<String[]> keys = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            int index = 1;
+            if (workspaceId != null) {
+                statement.setString(index++, workspaceId);
+            }
+            MySqlTemporalCodec.setInstant(statement, index, cutoff);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    keys.add(new String[] {resultSet.getString(1), resultSet.getString(2)});
+                }
+            }
         }
+        long deleted = 0L;
+        try (PreparedStatement delete = connection.prepareStatement(
+            "DELETE FROM " + retractionTable + " WHERE workspace_id = ? AND assertion_id = ?"
+        )) {
+            for (String[] key : keys) {
+                delete.setString(1, key[0]);
+                delete.setString(2, key[1]);
+                deleted += delete.executeUpdate();
+            }
+        }
+        return deleted;
     }
 
     private static AssertionRetraction readRetraction(ResultSet resultSet) throws SQLException {
@@ -1388,7 +1372,7 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
         }
     }
 
-    private static RelationAssertion.Builder builder(ResultSet resultSet) throws SQLException {
+    private RelationAssertion.Builder builder(ResultSet resultSet) throws SQLException {
         String attributes = resultSet.getString("attributes_json");
         return RelationAssertion.builder()
             .assertionId(resultSet.getString("assertion_id"))
@@ -1405,14 +1389,14 @@ public final class MySqlRelationAssertionStore implements RelationAssertionStore
             .timeKind(TimeKind.valueOf(resultSet.getString("time_kind")))
             .timePrecision(TimePrecision.valueOf(resultSet.getString("time_precision")))
             .timeZone(resultSet.getString("time_zone"))
-            .timeUnknown(resultSet.getBoolean("time_unknown"))
+            .timeUnknown(dialect.readBoolean(resultSet, "time_unknown"))
             .validitySource(ValiditySource.valueOf(resultSet.getString("validity_source")))
             .documentValiditySnapshot(MySqlTemporalCodec.readSnapshot(
                 resultSet.getString("source_document_validity_snapshot_json")
             ))
             .documentLifecycleEventId(resultSet.getString("document_lifecycle_event_id"))
             .sourceProvisionId(resultSet.getString("source_provision_id"))
-            .provisionUnresolved(resultSet.getBoolean("provision_unresolved"))
+            .provisionUnresolved(dialect.readBoolean(resultSet, "provision_unresolved"))
             .recordedAt(MySqlTemporalCodec.instant(resultSet, "recorded_at_ms"))
             .supersededAt(MySqlTemporalCodec.instant(resultSet, "superseded_at_ms"))
             .retractedAt(MySqlTemporalCodec.instant(resultSet, "retracted_at_ms"))

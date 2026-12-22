@@ -1,5 +1,9 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.JdbcDialect;
+import io.github.lightrag.storage.jdbc.JdbcStatements;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import io.github.lightrag.temporal.ReplacementStatus;
 import io.github.lightrag.temporal.SourceReplacement;
 import io.github.lightrag.temporal.SourceReplacementStore;
@@ -35,15 +39,17 @@ public final class MySqlSourceReplacementStore implements SourceReplacementStore
 
     private final MySqlJdbcConnectionAccess connectionAccess;
     private final String replacementTable;
+    private final JdbcDialect dialect;
 
-    public MySqlSourceReplacementStore(DataSource dataSource, MySqlStorageConfig config) {
+    public MySqlSourceReplacementStore(DataSource dataSource, SqlStorageConfig config) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config);
     }
 
-    MySqlSourceReplacementStore(MySqlJdbcConnectionAccess connectionAccess, MySqlStorageConfig config) {
+    MySqlSourceReplacementStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
-        this.replacementTable = Objects.requireNonNull(config, "config")
-            .qualifiedTableName("relation_source_replacement");
+        var storageConfig = Objects.requireNonNull(config, "config");
+        this.replacementTable = storageConfig.qualifiedTableName("relation_source_replacement");
+        this.dialect = storageConfig.dialect();
     }
 
     @Override
@@ -149,7 +155,7 @@ public final class MySqlSourceReplacementStore implements SourceReplacementStore
                 """.formatted(replacementTable)
             )) {
                 MySqlTemporalCodec.setInstant(statement, 1, at);
-                statement.setString(2, reason);
+                dialect.bindString(statement, 2, reason);
                 statement.setString(3, workspaceId);
                 statement.setString(4, operationId);
                 return statement.executeUpdate() > 0;
@@ -192,30 +198,9 @@ public final class MySqlSourceReplacementStore implements SourceReplacementStore
             throw new IllegalArgumentException("limit must be positive");
         }
         List<ReplacementStatus> removable = ReplacementStatus.terminalStatuses(statuses);
-        return connectionAccess.withConnection(connection -> {
-            try (PreparedStatement statement = connection.prepareStatement(
-                """
-                DELETE FROM %s
-                WHERE workspace_id = ?
-                  AND status IN (%s)
-                  AND completed_at_ms < ?
-                ORDER BY completed_at_ms, operation_id
-                LIMIT ?
-                """.formatted(
-                    replacementTable,
-                    String.join(", ", java.util.Collections.nCopies(removable.size(), "?"))
-                )
-            )) {
-                statement.setString(1, workspaceId);
-                int index = 2;
-                for (ReplacementStatus status : removable) {
-                    statement.setString(index++, status.name());
-                }
-                MySqlTemporalCodec.setInstant(statement, index++, cutoff);
-                statement.setInt(index, limit);
-                return statement.executeUpdate();
-            }
-        });
+        return connectionAccess.withConnection(connection -> deleteTerminalLimited(
+            connection, workspaceId, cutoff, limit, removable
+        ));
     }
 
     @Override
@@ -229,28 +214,9 @@ public final class MySqlSourceReplacementStore implements SourceReplacementStore
             throw new IllegalArgumentException("limit must be positive");
         }
         List<ReplacementStatus> removable = ReplacementStatus.terminalStatuses(statuses);
-        return connectionAccess.withConnection(connection -> {
-            try (PreparedStatement statement = connection.prepareStatement(
-                """
-                DELETE FROM %s
-                WHERE status IN (%s)
-                  AND completed_at_ms < ?
-                ORDER BY completed_at_ms, operation_id
-                LIMIT ?
-                """.formatted(
-                    replacementTable,
-                    String.join(", ", java.util.Collections.nCopies(removable.size(), "?"))
-                )
-            )) {
-                int index = 1;
-                for (ReplacementStatus status : removable) {
-                    statement.setString(index++, status.name());
-                }
-                MySqlTemporalCodec.setInstant(statement, index++, cutoff);
-                statement.setInt(index, limit);
-                return (long) statement.executeUpdate();
-            }
-        });
+        return connectionAccess.withConnection(connection -> deleteTerminalLimited(
+            connection, null, cutoff, limit, removable
+        ));
     }
 
     @Override
@@ -275,24 +241,65 @@ public final class MySqlSourceReplacementStore implements SourceReplacementStore
     }
 
     private void insertIgnoringDuplicate(Connection connection, SourceReplacement record) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
-            "INSERT IGNORE INTO " + replacementTable + " (" + COLUMNS + ")"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        )) {
-            int index = 1;
-            statement.setString(index++, record.workspaceId());
-            statement.setString(index++, record.operationId());
-            statement.setString(index++, record.documentId());
-            statement.setString(index++, MySqlTemporalCodec.writeStringList(record.replacedChunkIds()));
-            statement.setString(index++, record.status().name());
-            statement.setString(index++, record.reason());
-            statement.setString(index++, record.actor());
-            statement.setString(index++, record.taskId());
-            MySqlTemporalCodec.setInstant(statement, index++, record.registeredAt());
-            MySqlTemporalCodec.setInstant(statement, index++, record.completedAt());
-            statement.setString(index, record.failureReason());
-            statement.executeUpdate();
+        var values = new java.util.LinkedHashMap<String, Object>();
+        values.put("workspace_id", record.workspaceId());
+        values.put("operation_id", record.operationId());
+        values.put("document_id", record.documentId());
+        values.put("replaced_chunk_ids_json", MySqlTemporalCodec.writeStringList(record.replacedChunkIds()));
+        values.put("status", record.status().name());
+        values.put("reason", record.reason());
+        values.put("actor", record.actor());
+        values.put("task_id", record.taskId());
+        values.put("registered_at_ms", MySqlTemporalCodec.millis(record.registeredAt()));
+        values.put("completed_at_ms", MySqlTemporalCodec.millis(record.completedAt()));
+        values.put("failure_reason", record.failureReason());
+        JdbcStatements.insertIfAbsent(connection, replacementTable, values, dialect);
+    }
+
+    private long deleteTerminalLimited(
+        Connection connection,
+        String workspaceId,
+        Instant cutoff,
+        int limit,
+        List<ReplacementStatus> statuses
+    ) throws SQLException {
+        String where = "status IN (" + String.join(", ", java.util.Collections.nCopies(statuses.size(), "?")) + ")"
+            + " AND completed_at_ms < ?";
+        if (workspaceId != null) {
+            where = "workspace_id = ? AND " + where;
         }
+        List<String[]> keys = new ArrayList<>();
+        String selectSql = "SELECT workspace_id, operation_id FROM " + replacementTable + " WHERE " + where
+            + " ORDER BY completed_at_ms, operation_id" + dialect.limitClause(limit);
+        try (PreparedStatement statement = connection.prepareStatement(selectSql)) {
+            int index = 1;
+            if (workspaceId != null) {
+                statement.setString(index++, workspaceId);
+            }
+            for (ReplacementStatus status : statuses) {
+                statement.setString(index++, status.name());
+            }
+            MySqlTemporalCodec.setInstant(statement, index, cutoff);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    keys.add(new String[] {resultSet.getString(1), resultSet.getString(2)});
+                }
+            }
+        }
+        if (keys.isEmpty()) {
+            return 0L;
+        }
+        long deleted = 0L;
+        try (PreparedStatement delete = connection.prepareStatement(
+            "DELETE FROM " + replacementTable + " WHERE workspace_id = ? AND operation_id = ?"
+        )) {
+            for (String[] key : keys) {
+                delete.setString(1, key[0]);
+                delete.setString(2, key[1]);
+                deleted += delete.executeUpdate();
+            }
+        }
+        return deleted;
     }
 
     private void mergeChunkIds(Connection connection, SourceReplacement stored, List<String> chunkIds)
@@ -306,7 +313,7 @@ public final class MySqlSourceReplacementStore implements SourceReplacementStore
               AND status = 'REGISTERED'
             """.formatted(replacementTable)
         )) {
-            statement.setString(1, MySqlTemporalCodec.writeStringList(chunkIds));
+            dialect.bindString(statement, 1, MySqlTemporalCodec.writeStringList(chunkIds));
             statement.setString(2, stored.workspaceId());
             statement.setString(3, stored.operationId());
             statement.executeUpdate();

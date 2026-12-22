@@ -10,7 +10,6 @@ import io.github.lightrag.temporal.TimePrecision;
 
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -46,7 +45,7 @@ final class MySqlTemporalCodec {
 
     static void setLong(PreparedStatement statement, int index, Long value) throws SQLException {
         if (value == null) {
-            statement.setNull(index, Types.BIGINT);
+            statement.setObject(index, null);
         } else {
             statement.setLong(index, value);
         }

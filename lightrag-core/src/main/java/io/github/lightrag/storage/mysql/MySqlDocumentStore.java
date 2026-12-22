@@ -1,5 +1,9 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.JdbcDialect;
+import io.github.lightrag.storage.jdbc.JdbcStatements;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import io.github.lightrag.storage.DocumentStore;
 
 import javax.sql.DataSource;
@@ -13,43 +17,42 @@ public final class MySqlDocumentStore implements DocumentStore {
     private final MySqlJdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
+    private final JdbcDialect dialect;
 
-    public MySqlDocumentStore(DataSource dataSource, MySqlStorageConfig config) {
+    public MySqlDocumentStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlDocumentStore(DataSource dataSource, MySqlStorageConfig config, String workspaceId) {
+    public MySqlDocumentStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlDocumentStore(MySqlJdbcConnectionAccess connectionAccess, MySqlStorageConfig config, String workspaceId) {
+    MySqlDocumentStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("documents");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
+        this.dialect = config.dialect();
     }
 
     @Override
     public void save(DocumentRecord document) {
         var record = Objects.requireNonNull(document, "document");
         connectionAccess.withConnection(connection -> {
-            try (var statement = connection.prepareStatement(
-                """
-                INSERT INTO %s (workspace_id, id, title, content, metadata)
-                VALUES (?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    title = VALUES(title),
-                    content = VALUES(content),
-                    metadata = VALUES(metadata)
-                """.formatted(tableName)
-            )) {
-                statement.setString(1, workspaceId);
-                statement.setString(2, record.id());
-                statement.setString(3, record.title());
-                statement.setString(4, record.content());
-                statement.setString(5, MySqlJsonCodec.writeStringMap(record.metadata()));
-                statement.executeUpdate();
-                return null;
-            }
+            var values = new java.util.LinkedHashMap<String, Object>();
+            values.put("workspace_id", workspaceId);
+            values.put("id", record.id());
+            values.put("title", record.title());
+            values.put("content", record.content());
+            values.put("metadata", MySqlJsonCodec.writeStringMap(record.metadata()));
+            JdbcStatements.upsert(
+                connection,
+                tableName,
+                List.of("workspace_id", "id"),
+                List.of("title", "content", "metadata"),
+                values,
+                dialect
+            );
+            return null;
         });
     }
 

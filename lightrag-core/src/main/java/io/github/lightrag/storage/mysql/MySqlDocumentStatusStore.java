@@ -1,5 +1,9 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.JdbcDialect;
+import io.github.lightrag.storage.jdbc.JdbcStatements;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import io.github.lightrag.api.DocumentStatus;
 import io.github.lightrag.storage.DocumentStatusStore;
 
@@ -14,45 +18,43 @@ public final class MySqlDocumentStatusStore implements DocumentStatusStore {
     private final MySqlJdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
+    private final JdbcDialect dialect;
 
-    public MySqlDocumentStatusStore(DataSource dataSource, MySqlStorageConfig config) {
+    public MySqlDocumentStatusStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlDocumentStatusStore(DataSource dataSource, MySqlStorageConfig config, String workspaceId) {
+    public MySqlDocumentStatusStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlDocumentStatusStore(MySqlJdbcConnectionAccess connectionAccess, MySqlStorageConfig config, String workspaceId) {
+    MySqlDocumentStatusStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("document_status");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
+        this.dialect = config.dialect();
     }
 
     @Override
     public void save(StatusRecord statusRecord) {
         var record = Objects.requireNonNull(statusRecord, "statusRecord");
         connectionAccess.withConnection(connection -> {
-            try (var statement = connection.prepareStatement(
-                """
-                INSERT INTO %s (workspace_id, document_id, status, summary, error_message, metadata)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    status = VALUES(status),
-                    summary = VALUES(summary),
-                    error_message = VALUES(error_message),
-                    metadata = VALUES(metadata)
-                """.formatted(tableName)
-            )) {
-                statement.setString(1, workspaceId);
-                statement.setString(2, record.documentId());
-                statement.setString(3, record.status().name());
-                statement.setString(4, record.summary());
-                statement.setString(5, record.errorMessage());
-                statement.setString(6, MySqlJsonCodec.writeObjectMap(record.metadata()));
-                statement.executeUpdate();
-                return null;
-            }
+            var values = new java.util.LinkedHashMap<String, Object>();
+            values.put("workspace_id", workspaceId);
+            values.put("document_id", record.documentId());
+            values.put("status", record.status().name());
+            values.put("summary", record.summary());
+            values.put("error_message", record.errorMessage());
+            values.put("metadata", MySqlJsonCodec.writeObjectMap(record.metadata()));
+            JdbcStatements.upsert(
+                connection,
+                tableName,
+                List.of("workspace_id", "document_id"),
+                List.of("status", "summary", "error_message", "metadata"),
+                values,
+                dialect
+            );
+            return null;
         });
     }
 

@@ -1,5 +1,9 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.JdbcDialect;
+import io.github.lightrag.storage.jdbc.JdbcStatements;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import io.github.lightrag.api.TaskStatus;
 import io.github.lightrag.api.TaskType;
 import io.github.lightrag.storage.TaskStore;
@@ -16,58 +20,49 @@ public final class MySqlTaskStore implements TaskStore {
     private final MySqlJdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
+    private final JdbcDialect dialect;
 
-    public MySqlTaskStore(DataSource dataSource, MySqlStorageConfig config) {
+    public MySqlTaskStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlTaskStore(DataSource dataSource, MySqlStorageConfig config, String workspaceId) {
+    public MySqlTaskStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlTaskStore(MySqlJdbcConnectionAccess connectionAccess, MySqlStorageConfig config, String workspaceId) {
+    MySqlTaskStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("task");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
+        this.dialect = config.dialect();
     }
 
     @Override
     public void save(TaskRecord taskRecord) {
         var record = Objects.requireNonNull(taskRecord, "taskRecord");
         connectionAccess.withConnection(connection -> {
-            try (var statement = connection.prepareStatement(
-                """
-                INSERT INTO %s (
-                    workspace_id, task_id, task_type, status, requested_at, started_at, finished_at,
-                    summary, error_message, cancel_requested, metadata
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    task_type = VALUES(task_type),
-                    status = VALUES(status),
-                    requested_at = VALUES(requested_at),
-                    started_at = VALUES(started_at),
-                    finished_at = VALUES(finished_at),
-                    summary = VALUES(summary),
-                    error_message = VALUES(error_message),
-                    cancel_requested = VALUES(cancel_requested),
-                    metadata = VALUES(metadata)
-                """.formatted(tableName)
-            )) {
-                statement.setString(1, workspaceId);
-                statement.setString(2, record.taskId());
-                statement.setString(3, record.taskType().name());
-                statement.setString(4, record.status().name());
-                statement.setTimestamp(5, java.sql.Timestamp.from(record.requestedAt()));
-                statement.setTimestamp(6, record.startedAt() == null ? null : java.sql.Timestamp.from(record.startedAt()));
-                statement.setTimestamp(7, record.finishedAt() == null ? null : java.sql.Timestamp.from(record.finishedAt()));
-                statement.setString(8, record.summary());
-                statement.setString(9, record.errorMessage());
-                statement.setBoolean(10, record.cancelRequested());
-                statement.setString(11, MySqlJsonCodec.writeStringMap(record.metadata()));
-                statement.executeUpdate();
-                return null;
-            }
+            var values = new java.util.LinkedHashMap<String, Object>();
+            values.put("workspace_id", workspaceId);
+            values.put("task_id", record.taskId());
+            values.put("task_type", record.taskType().name());
+            values.put("status", record.status().name());
+            values.put("requested_at", java.sql.Timestamp.from(record.requestedAt()));
+            values.put("started_at", record.startedAt() == null ? null : java.sql.Timestamp.from(record.startedAt()));
+            values.put("finished_at", record.finishedAt() == null ? null : java.sql.Timestamp.from(record.finishedAt()));
+            values.put("summary", record.summary());
+            values.put("error_message", record.errorMessage());
+            values.put("cancel_requested", record.cancelRequested());
+            values.put("metadata", MySqlJsonCodec.writeStringMap(record.metadata()));
+            JdbcStatements.upsert(
+                connection,
+                tableName,
+                List.of("workspace_id", "task_id"),
+                List.of("task_type", "status", "requested_at", "started_at", "finished_at",
+                    "summary", "error_message", "cancel_requested", "metadata"),
+                values,
+                dialect
+            );
+            return null;
         });
     }
 
@@ -150,7 +145,7 @@ public final class MySqlTaskStore implements TaskStore {
             readInstant(resultSet, "finished_at"),
             resultSet.getString("summary"),
             resultSet.getString("error_message"),
-            resultSet.getBoolean("cancel_requested"),
+            dialect.readBoolean(resultSet, "cancel_requested"),
             MySqlJsonCodec.readStringMap(resultSet.getString("metadata"))
         );
     }

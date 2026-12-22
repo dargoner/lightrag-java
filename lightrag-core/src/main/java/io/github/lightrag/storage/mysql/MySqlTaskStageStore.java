@@ -1,5 +1,9 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.JdbcDialect;
+import io.github.lightrag.storage.jdbc.JdbcStatements;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import io.github.lightrag.api.TaskStage;
 import io.github.lightrag.api.TaskStageStatus;
 import io.github.lightrag.storage.TaskStageStore;
@@ -15,52 +19,46 @@ public final class MySqlTaskStageStore implements TaskStageStore {
     private final MySqlJdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
+    private final JdbcDialect dialect;
 
-    public MySqlTaskStageStore(DataSource dataSource, MySqlStorageConfig config) {
+    public MySqlTaskStageStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlTaskStageStore(DataSource dataSource, MySqlStorageConfig config, String workspaceId) {
+    public MySqlTaskStageStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlTaskStageStore(MySqlJdbcConnectionAccess connectionAccess, MySqlStorageConfig config, String workspaceId) {
+    MySqlTaskStageStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("task_stage");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
+        this.dialect = config.dialect();
     }
 
     @Override
     public void save(TaskStageRecord taskStageRecord) {
         var record = Objects.requireNonNull(taskStageRecord, "taskStageRecord");
         connectionAccess.withConnection(connection -> {
-            try (var statement = connection.prepareStatement(
-                """
-                INSERT INTO %s (
-                    workspace_id, task_id, stage, status, sequence, started_at, finished_at, message, error_message
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    status = VALUES(status),
-                    sequence = VALUES(sequence),
-                    started_at = VALUES(started_at),
-                    finished_at = VALUES(finished_at),
-                    message = VALUES(message),
-                    error_message = VALUES(error_message)
-                """.formatted(tableName)
-            )) {
-                statement.setString(1, workspaceId);
-                statement.setString(2, record.taskId());
-                statement.setString(3, record.stage().name());
-                statement.setString(4, record.status().name());
-                statement.setInt(5, record.sequence());
-                statement.setTimestamp(6, record.startedAt() == null ? null : java.sql.Timestamp.from(record.startedAt()));
-                statement.setTimestamp(7, record.finishedAt() == null ? null : java.sql.Timestamp.from(record.finishedAt()));
-                statement.setString(8, record.message());
-                statement.setString(9, record.errorMessage());
-                statement.executeUpdate();
-                return null;
-            }
+            var values = new java.util.LinkedHashMap<String, Object>();
+            values.put("workspace_id", workspaceId);
+            values.put("task_id", record.taskId());
+            values.put("stage", record.stage().name());
+            values.put("status", record.status().name());
+            values.put("sequence", record.sequence());
+            values.put("started_at", record.startedAt() == null ? null : java.sql.Timestamp.from(record.startedAt()));
+            values.put("finished_at", record.finishedAt() == null ? null : java.sql.Timestamp.from(record.finishedAt()));
+            values.put("message", record.message());
+            values.put("error_message", record.errorMessage());
+            JdbcStatements.upsert(
+                connection,
+                tableName,
+                List.of("workspace_id", "task_id", "stage"),
+                List.of("status", "sequence", "started_at", "finished_at", "message", "error_message"),
+                values,
+                dialect
+            );
+            return null;
         });
     }
 

@@ -1,5 +1,9 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.JdbcDialect;
+import io.github.lightrag.storage.jdbc.JdbcStatements;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import io.github.lightrag.storage.ChunkStore;
 
 import javax.sql.DataSource;
@@ -17,47 +21,44 @@ public final class MySqlChunkStore implements ChunkStore {
     private final MySqlJdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
+    private final JdbcDialect dialect;
 
-    public MySqlChunkStore(DataSource dataSource, MySqlStorageConfig config) {
+    public MySqlChunkStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlChunkStore(DataSource dataSource, MySqlStorageConfig config, String workspaceId) {
+    public MySqlChunkStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlChunkStore(MySqlJdbcConnectionAccess connectionAccess, MySqlStorageConfig config, String workspaceId) {
+    MySqlChunkStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("chunks");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
+        this.dialect = config.dialect();
     }
 
     @Override
     public void save(ChunkRecord chunk) {
         var record = Objects.requireNonNull(chunk, "chunk");
         connectionAccess.withConnection(connection -> {
-            try (var statement = connection.prepareStatement(
-                """
-                INSERT INTO %s (workspace_id, id, document_id, text, token_count, chunk_order, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    document_id = VALUES(document_id),
-                    text = VALUES(text),
-                    token_count = VALUES(token_count),
-                    chunk_order = VALUES(chunk_order),
-                    metadata = VALUES(metadata)
-                """.formatted(tableName)
-            )) {
-                statement.setString(1, workspaceId);
-                statement.setString(2, record.id());
-                statement.setString(3, record.documentId());
-                statement.setString(4, record.text());
-                statement.setInt(5, record.tokenCount());
-                statement.setInt(6, record.order());
-                statement.setString(7, MySqlJsonCodec.writeStringMap(record.metadata()));
-                statement.executeUpdate();
-                return null;
-            }
+            var values = new java.util.LinkedHashMap<String, Object>();
+            values.put("workspace_id", workspaceId);
+            values.put("id", record.id());
+            values.put("document_id", record.documentId());
+            values.put("text", record.text());
+            values.put("token_count", record.tokenCount());
+            values.put("chunk_order", record.order());
+            values.put("metadata", MySqlJsonCodec.writeStringMap(record.metadata()));
+            JdbcStatements.upsert(
+                connection,
+                tableName,
+                List.of("workspace_id", "id"),
+                List.of("document_id", "text", "token_count", "chunk_order", "metadata"),
+                values,
+                dialect
+            );
+            return null;
         });
     }
 

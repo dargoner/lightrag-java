@@ -1,5 +1,9 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.JdbcDialect;
+import io.github.lightrag.storage.jdbc.JdbcStatements;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import io.github.lightrag.storage.LlmCacheStore;
 
 import javax.sql.DataSource;
@@ -11,38 +15,40 @@ public final class MySqlLlmCacheStore implements LlmCacheStore {
     private final MySqlJdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
+    private final JdbcDialect dialect;
 
-    public MySqlLlmCacheStore(DataSource dataSource, MySqlStorageConfig config) {
+    public MySqlLlmCacheStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlLlmCacheStore(DataSource dataSource, MySqlStorageConfig config, String workspaceId) {
+    public MySqlLlmCacheStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlLlmCacheStore(MySqlJdbcConnectionAccess connectionAccess, MySqlStorageConfig config, String workspaceId) {
+    MySqlLlmCacheStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("llm_cache");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
+        this.dialect = config.dialect();
     }
 
     @Override
     public void save(CacheRecord record) {
         var cacheRecord = Objects.requireNonNull(record, "record");
         connectionAccess.withConnection(connection -> {
-            try (var statement = connection.prepareStatement(
-                """
-                INSERT INTO %s (workspace_id, cache_id, value)
-                VALUES (?, ?, ?)
-                ON DUPLICATE KEY UPDATE value = VALUES(value)
-                """.formatted(tableName)
-            )) {
-                statement.setString(1, workspaceId);
-                statement.setString(2, cacheRecord.id());
-                statement.setString(3, cacheRecord.value());
-                statement.executeUpdate();
-                return null;
-            }
+            var values = new java.util.LinkedHashMap<String, Object>();
+            values.put("workspace_id", workspaceId);
+            values.put("cache_id", cacheRecord.id());
+            values.put("value", cacheRecord.value());
+            JdbcStatements.upsert(
+                connection,
+                tableName,
+                List.of("workspace_id", "cache_id"),
+                List.of("value"),
+                values,
+                dialect
+            );
+            return null;
         });
     }
 

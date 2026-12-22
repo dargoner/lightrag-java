@@ -1,5 +1,7 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.lightrag.api.WorkspaceScope;
@@ -39,7 +41,7 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
     private final DataSource dataSource;
     private final HikariDataSource ownedDataSource;
     private final boolean ownsDataSource;
-    private final MySqlStorageConfig config;
+    private final SqlStorageConfig config;
     private final SnapshotStore snapshotStore;
     private final String workspaceId;
     private final DocumentStore documentStore;
@@ -60,7 +62,7 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
 
     public MySqlRelationalStorageAdapter(
         DataSource dataSource,
-        MySqlStorageConfig config,
+        SqlStorageConfig config,
         SnapshotStore snapshotStore,
         WorkspaceScope workspaceScope
     ) {
@@ -74,7 +76,7 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
     }
 
     public MySqlRelationalStorageAdapter(
-        MySqlStorageConfig config,
+        SqlStorageConfig config,
         SnapshotStore snapshotStore,
         WorkspaceScope workspaceScope
     ) {
@@ -90,7 +92,7 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
     private MySqlRelationalStorageAdapter(
         DataSource dataSource,
         boolean ownsDataSource,
-        MySqlStorageConfig config,
+        SqlStorageConfig config,
         SnapshotStore snapshotStore,
         String workspaceId
     ) {
@@ -100,7 +102,11 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
         this.config = Objects.requireNonNull(config, "config");
         this.snapshotStore = Objects.requireNonNull(snapshotStore, "snapshotStore");
         this.workspaceId = new WorkspaceScope(Objects.requireNonNull(workspaceId, "workspaceId")).workspaceId();
-        new MySqlSchemaManager(this.dataSource, this.config).bootstrap();
+        if (this.config.dialect() == io.github.lightrag.storage.jdbc.JdbcDialect.ORACLE) {
+            new OracleSchemaManager(this.dataSource, this.config).bootstrap();
+        } else {
+            new MySqlSchemaManager(this.dataSource, this.config).bootstrap();
+        }
         this.documentStore = new MySqlDocumentStore(this.dataSource, this.config, this.workspaceId);
         this.chunkStore = new MySqlChunkStore(this.dataSource, this.config, this.workspaceId);
         this.documentStatusStore = new MySqlDocumentStatusStore(this.dataSource, this.config, this.workspaceId);
@@ -381,7 +387,7 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
         return dataSource;
     }
 
-    MySqlStorageConfig config() {
+    SqlStorageConfig config() {
         return config;
     }
 
@@ -389,7 +395,7 @@ public final class MySqlRelationalStorageAdapter implements RelationalStorageAda
         return workspaceId;
     }
 
-    private static HikariDataSource createDataSource(MySqlStorageConfig config, String poolName) {
+    private static HikariDataSource createDataSource(SqlStorageConfig config, String poolName) {
         var hikariConfig = new HikariConfig();
         hikariConfig.setJdbcUrl(config.jdbcUrl());
         hikariConfig.setUsername(config.username());

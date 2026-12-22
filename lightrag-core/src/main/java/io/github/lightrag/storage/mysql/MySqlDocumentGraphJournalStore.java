@@ -1,5 +1,9 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.JdbcDialect;
+import io.github.lightrag.storage.jdbc.JdbcStatements;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import io.github.lightrag.api.ChunkGraphStatus;
 import io.github.lightrag.api.ChunkMergeStatus;
 import io.github.lightrag.api.FailureStage;
@@ -20,57 +24,57 @@ public final class MySqlDocumentGraphJournalStore implements DocumentGraphJourna
     private final String documentTableName;
     private final String chunkTableName;
     private final String workspaceId;
+    private final JdbcDialect dialect;
 
-    public MySqlDocumentGraphJournalStore(DataSource dataSource, MySqlStorageConfig config) {
+    public MySqlDocumentGraphJournalStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlDocumentGraphJournalStore(DataSource dataSource, MySqlStorageConfig config, String workspaceId) {
+    public MySqlDocumentGraphJournalStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
     MySqlDocumentGraphJournalStore(
         MySqlJdbcConnectionAccess connectionAccess,
-        MySqlStorageConfig config,
+        SqlStorageConfig config,
         String workspaceId
     ) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.documentTableName = Objects.requireNonNull(config, "config").qualifiedTableName("document_graph_journals");
         this.chunkTableName = config.qualifiedTableName("chunk_graph_journals");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
+        this.dialect = config.dialect();
     }
 
     @Override
     public void appendDocument(DocumentGraphJournal journal) {
         var value = Objects.requireNonNull(journal, "journal");
         connectionAccess.withConnection(connection -> {
-            try (var statement = connection.prepareStatement(
-                """
-                INSERT INTO %s (
-                    workspace_id, document_id, snapshot_version, status, last_mode,
-                    expected_entity_count, expected_relation_count, materialized_entity_count, materialized_relation_count,
-                    last_failure_stage, created_at, updated_at, error_message
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    snapshot_version = VALUES(snapshot_version),
-                    status = VALUES(status),
-                    last_mode = VALUES(last_mode),
-                    expected_entity_count = VALUES(expected_entity_count),
-                    expected_relation_count = VALUES(expected_relation_count),
-                    materialized_entity_count = VALUES(materialized_entity_count),
-                    materialized_relation_count = VALUES(materialized_relation_count),
-                    last_failure_stage = VALUES(last_failure_stage),
-                    created_at = VALUES(created_at),
-                    updated_at = VALUES(updated_at),
-                    error_message = VALUES(error_message)
-                """.formatted(documentTableName)
-            )) {
-                statement.setString(1, workspaceId);
-                bindDocumentJournal(statement, value);
-                statement.executeUpdate();
-                return null;
-            }
+            var values = new java.util.LinkedHashMap<String, Object>();
+            values.put("workspace_id", workspaceId);
+            values.put("document_id", value.documentId());
+            values.put("snapshot_version", value.snapshotVersion());
+            values.put("status", value.status().name());
+            values.put("last_mode", value.lastMode().name());
+            values.put("expected_entity_count", value.expectedEntityCount());
+            values.put("expected_relation_count", value.expectedRelationCount());
+            values.put("materialized_entity_count", value.materializedEntityCount());
+            values.put("materialized_relation_count", value.materializedRelationCount());
+            values.put("last_failure_stage", toNullableName(value.lastFailureStage()));
+            values.put("created_at", java.sql.Timestamp.from(value.createdAt()));
+            values.put("updated_at", java.sql.Timestamp.from(value.updatedAt()));
+            values.put("error_message", value.errorMessage());
+            JdbcStatements.upsert(
+                connection,
+                documentTableName,
+                List.of("workspace_id", "document_id"),
+                List.of("snapshot_version", "status", "last_mode", "expected_entity_count",
+                    "expected_relation_count", "materialized_entity_count", "materialized_relation_count",
+                    "last_failure_stage", "created_at", "updated_at", "error_message"),
+                values,
+                dialect
+            );
+            return null;
         });
     }
 
@@ -117,34 +121,33 @@ public final class MySqlDocumentGraphJournalStore implements DocumentGraphJourna
         }
 
         connectionAccess.withConnection(connection -> {
-            try (var statement = connection.prepareStatement(
-                """
-                INSERT INTO %s (
-                    workspace_id, document_id, chunk_id, snapshot_version, merge_status, graph_status,
-                    expected_entity_keys, expected_relation_keys, materialized_entity_keys, materialized_relation_keys,
-                    last_failure_stage, updated_at, error_message
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    snapshot_version = VALUES(snapshot_version),
-                    merge_status = VALUES(merge_status),
-                    graph_status = VALUES(graph_status),
-                    expected_entity_keys = VALUES(expected_entity_keys),
-                    expected_relation_keys = VALUES(expected_relation_keys),
-                    materialized_entity_keys = VALUES(materialized_entity_keys),
-                    materialized_relation_keys = VALUES(materialized_relation_keys),
-                    last_failure_stage = VALUES(last_failure_stage),
-                    updated_at = VALUES(updated_at),
-                    error_message = VALUES(error_message)
-                """.formatted(chunkTableName)
-            )) {
-                for (var journal : copy) {
-                    statement.setString(1, workspaceId);
-                    bindChunkJournal(statement, journal);
-                    statement.executeUpdate();
-                }
-                return null;
+            for (var journal : copy) {
+                var values = new java.util.LinkedHashMap<String, Object>();
+                values.put("workspace_id", workspaceId);
+                values.put("document_id", journal.documentId());
+                values.put("chunk_id", journal.chunkId());
+                values.put("snapshot_version", journal.snapshotVersion());
+                values.put("merge_status", journal.mergeStatus().name());
+                values.put("graph_status", journal.graphStatus().name());
+                values.put("expected_entity_keys", MySqlJsonCodec.writeStringList(journal.expectedEntityKeys()));
+                values.put("expected_relation_keys", MySqlJsonCodec.writeStringList(journal.expectedRelationKeys()));
+                values.put("materialized_entity_keys", MySqlJsonCodec.writeStringList(journal.materializedEntityKeys()));
+                values.put("materialized_relation_keys", MySqlJsonCodec.writeStringList(journal.materializedRelationKeys()));
+                values.put("last_failure_stage", toNullableName(journal.lastFailureStage()));
+                values.put("updated_at", java.sql.Timestamp.from(journal.updatedAt()));
+                values.put("error_message", journal.errorMessage());
+                JdbcStatements.upsert(
+                    connection,
+                    chunkTableName,
+                    List.of("workspace_id", "document_id", "chunk_id"),
+                    List.of("snapshot_version", "merge_status", "graph_status", "expected_entity_keys",
+                        "expected_relation_keys", "materialized_entity_keys", "materialized_relation_keys",
+                        "last_failure_stage", "updated_at", "error_message"),
+                    values,
+                    dialect
+                );
             }
+            return null;
         });
     }
 

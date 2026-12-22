@@ -1,5 +1,9 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.JdbcDialect;
+import io.github.lightrag.storage.jdbc.JdbcStatements;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import io.github.lightrag.api.DocumentStatus;
 import io.github.lightrag.storage.TaskDocumentStore;
 
@@ -14,57 +18,49 @@ public final class MySqlTaskDocumentStore implements TaskDocumentStore {
     private final MySqlJdbcConnectionAccess connectionAccess;
     private final String tableName;
     private final String workspaceId;
+    private final JdbcDialect dialect;
 
-    public MySqlTaskDocumentStore(DataSource dataSource, MySqlStorageConfig config) {
+    public MySqlTaskDocumentStore(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, "default");
     }
 
-    public MySqlTaskDocumentStore(DataSource dataSource, MySqlStorageConfig config, String workspaceId) {
+    public MySqlTaskDocumentStore(DataSource dataSource, SqlStorageConfig config, String workspaceId) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config, workspaceId);
     }
 
-    MySqlTaskDocumentStore(MySqlJdbcConnectionAccess connectionAccess, MySqlStorageConfig config, String workspaceId) {
+    MySqlTaskDocumentStore(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config, String workspaceId) {
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.tableName = Objects.requireNonNull(config, "config").qualifiedTableName("task_document");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
+        this.dialect = config.dialect();
     }
 
     @Override
     public void save(TaskDocumentRecord record) {
         var taskDocument = Objects.requireNonNull(record, "record");
         connectionAccess.withConnection(connection -> {
-            try (var statement = connection.prepareStatement(
-                """
-                INSERT INTO %s (
-                    workspace_id, task_id, document_id, status, chunk_count, entity_count, relation_count,
-                    chunk_vector_count, entity_vector_count, relation_vector_count, error_message
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    status = VALUES(status),
-                    chunk_count = VALUES(chunk_count),
-                    entity_count = VALUES(entity_count),
-                    relation_count = VALUES(relation_count),
-                    chunk_vector_count = VALUES(chunk_vector_count),
-                    entity_vector_count = VALUES(entity_vector_count),
-                    relation_vector_count = VALUES(relation_vector_count),
-                    error_message = VALUES(error_message)
-                """.formatted(tableName)
-            )) {
-                statement.setString(1, workspaceId);
-                statement.setString(2, taskDocument.taskId());
-                statement.setString(3, taskDocument.documentId());
-                statement.setString(4, taskDocument.status().name());
-                statement.setInt(5, taskDocument.chunkCount());
-                statement.setInt(6, taskDocument.entityCount());
-                statement.setInt(7, taskDocument.relationCount());
-                statement.setInt(8, taskDocument.chunkVectorCount());
-                statement.setInt(9, taskDocument.entityVectorCount());
-                statement.setInt(10, taskDocument.relationVectorCount());
-                statement.setString(11, taskDocument.errorMessage());
-                statement.executeUpdate();
-                return null;
-            }
+            var values = new java.util.LinkedHashMap<String, Object>();
+            values.put("workspace_id", workspaceId);
+            values.put("task_id", taskDocument.taskId());
+            values.put("document_id", taskDocument.documentId());
+            values.put("status", taskDocument.status().name());
+            values.put("chunk_count", taskDocument.chunkCount());
+            values.put("entity_count", taskDocument.entityCount());
+            values.put("relation_count", taskDocument.relationCount());
+            values.put("chunk_vector_count", taskDocument.chunkVectorCount());
+            values.put("entity_vector_count", taskDocument.entityVectorCount());
+            values.put("relation_vector_count", taskDocument.relationVectorCount());
+            values.put("error_message", taskDocument.errorMessage());
+            JdbcStatements.upsert(
+                connection,
+                tableName,
+                List.of("workspace_id", "task_id", "document_id"),
+                List.of("status", "chunk_count", "entity_count", "relation_count",
+                    "chunk_vector_count", "entity_vector_count", "relation_vector_count", "error_message"),
+                values,
+                dialect
+            );
+            return null;
         });
     }
 

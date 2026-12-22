@@ -1,5 +1,7 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -17,14 +19,18 @@ public final class MySqlSchemaManager {
     private static final String CHUNK_GRAPH_JOURNALS_DOCUMENT_CHUNK_INDEX = "doc_chunk_idx";
 
     private final DataSource dataSource;
-    private final MySqlStorageConfig config;
+    private final SqlStorageConfig config;
     private final List<String> bootstrapStatements;
 
     public MySqlSchemaManager(DataSource dataSource, MySqlStorageConfig config) {
+        this(dataSource, (SqlStorageConfig) config, null);
+    }
+
+    public MySqlSchemaManager(DataSource dataSource, SqlStorageConfig config) {
         this(dataSource, config, null);
     }
 
-    MySqlSchemaManager(DataSource dataSource, MySqlStorageConfig config, List<String> bootstrapStatements) {
+    MySqlSchemaManager(DataSource dataSource, SqlStorageConfig config, List<String> bootstrapStatements) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.config = Objects.requireNonNull(config, "config");
         this.bootstrapStatements = bootstrapStatements;

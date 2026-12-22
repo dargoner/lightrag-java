@@ -1,5 +1,9 @@
 package io.github.lightrag.storage.mysql;
 
+import io.github.lightrag.storage.jdbc.JdbcDialect;
+import io.github.lightrag.storage.jdbc.JdbcStatements;
+import io.github.lightrag.storage.jdbc.SqlStorageConfig;
+
 import io.github.lightrag.temporal.ProjectionEvent;
 import io.github.lightrag.temporal.RelationProjectionOutbox;
 import io.github.lightrag.temporal.TemporalDiagnostics;
@@ -13,7 +17,9 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -38,18 +44,24 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
     private final MySqlJdbcConnectionAccess connectionAccess;
     private final String table;
     private final String revisionTable;
+    private final JdbcDialect dialect;
+    private final String trueLiteral;
+    private final String falseLiteral;
 
-    public MySqlRelationProjectionOutbox(DataSource dataSource, MySqlStorageConfig config) {
+    public MySqlRelationProjectionOutbox(DataSource dataSource, SqlStorageConfig config) {
         this(MySqlJdbcConnectionAccess.forDataSource(dataSource), config);
     }
 
-    MySqlRelationProjectionOutbox(MySqlJdbcConnectionAccess connectionAccess, MySqlStorageConfig config) {
+    MySqlRelationProjectionOutbox(MySqlJdbcConnectionAccess connectionAccess, SqlStorageConfig config) {
         var storageConfig = Objects.requireNonNull(config, "config");
         this.connectionAccess = Objects.requireNonNull(connectionAccess, "connectionAccess");
         this.table = storageConfig.qualifiedTableName("relation_projection_outbox");
         this.revisionTable = storageConfig.qualifiedTableName(
             "relation_projection_quarantine_revision"
         );
+        this.dialect = storageConfig.dialect();
+        this.trueLiteral = dialect.booleanLiteral(true);
+        this.falseLiteral = dialect.booleanLiteral(false);
     }
 
     @Override
@@ -122,33 +134,28 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
 
     private void insert(Connection connection, ProjectionEvent value) throws SQLException {
         Instant now = Instant.now();
-        try (PreparedStatement statement = connection.prepareStatement(
-            "INSERT INTO " + table + " (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                + "?, ?, ?, ?, ?, ?, ?, ?)"
-        )) {
-            int index = 1;
-            statement.setString(index++, value.workspaceId());
-            statement.setString(index++, value.eventId());
-            statement.setString(index++, value.edgeId());
-            statement.setString(index++, value.assertionId());
-            statement.setString(index++, value.factId());
-            statement.setString(index++, value.eventType());
-            statement.setString(index++, value.eventKey());
-            statement.setLong(index++, value.payloadVersion());
-            statement.setLong(index++, value.sourceWatermark());
-            setLong(statement, index++, value.projectionVersion());
-            statement.setInt(index++, value.attempts());
-            MySqlTemporalCodec.setInstant(statement, index++, value.nextAttemptAt());
-            statement.setString(index++, null);
-            statement.setString(index++, null);
-            MySqlTemporalCodec.setInstant(statement, index++, null);
-            statement.setLong(index++, 0L);
-            statement.setBoolean(index++, value.tombstone());
-            statement.setBoolean(index++, false);
-            MySqlTemporalCodec.setInstant(statement, index++, null);
-            MySqlTemporalCodec.setInstant(statement, index, now);
-            statement.executeUpdate();
-        }
+        var values = new java.util.LinkedHashMap<String, Object>();
+        values.put("workspace_id", value.workspaceId());
+        values.put("event_id", value.eventId());
+        values.put("edge_id", value.edgeId());
+        values.put("assertion_id", value.assertionId());
+        values.put("fact_id", value.factId());
+        values.put("event_type", value.eventType());
+        values.put("event_key", value.eventKey());
+        values.put("payload_version", value.payloadVersion());
+        values.put("source_watermark", value.sourceWatermark());
+        values.put("projection_version", value.projectionVersion() < 0 ? null : value.projectionVersion());
+        values.put("attempts", value.attempts());
+        values.put("next_attempt_at", MySqlTemporalCodec.millis(value.nextAttemptAt()));
+        values.put("last_error", null);
+        values.put("lease_owner", null);
+        values.put("lease_until", null);
+        values.put("lease_generation", 0L);
+        values.put("tombstone", value.tombstone());
+        values.put("dead_letter", false);
+        values.put("processed_at", null);
+        values.put("created_at", MySqlTemporalCodec.millis(now));
+        JdbcStatements.insert(connection, table, values, dialect);
     }
 
     @Override
@@ -166,26 +173,9 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
         }
         Instant now = Instant.now();
         return connectionAccess.withConnection(connection -> inTransaction(connection, () -> {
-            List<ProjectionEvent> selected = new ArrayList<>();
-            try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT " + COLUMNS + " FROM " + table
-                    + " WHERE workspace_id = ?"
-                    + " AND processed_at IS NULL AND dead_letter = FALSE"
-                    + " AND (next_attempt_at IS NULL OR next_attempt_at <= ?)"
-                    + " AND (lease_until IS NULL OR lease_until <= ?)"
-                    + " ORDER BY created_at ASC, event_id ASC"
-                    + " LIMIT ? FOR UPDATE SKIP LOCKED"
-            )) {
-                statement.setString(1, workspaceId);
-                MySqlTemporalCodec.setInstant(statement, 2, now);
-                MySqlTemporalCodec.setInstant(statement, 3, now);
-                statement.setInt(4, batchSize);
-                try (ResultSet resultSet = statement.executeQuery()) {
-                    while (resultSet.next()) {
-                        selected.add(read(resultSet));
-                    }
-                }
-            }
+            List<ProjectionEvent> selected = dialect.supportsLimitWithForUpdate()
+                ? selectAndLockClaimBatch(connection, workspaceId, batchSize, now)
+                : selectClaimCandidatesThenLock(connection, workspaceId, batchSize, now);
             List<ProjectionEvent> claimed = new ArrayList<>(selected.size());
             for (ProjectionEvent event : selected) {
                 long generation = event.leaseGeneration() + 1L;
@@ -207,6 +197,97 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
         }));
     }
 
+    private List<ProjectionEvent> selectAndLockClaimBatch(
+        Connection connection,
+        String workspaceId,
+        int batchSize,
+        Instant now
+    ) throws SQLException {
+        List<ProjectionEvent> selected = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(
+            "SELECT " + COLUMNS + " FROM " + table
+                + " WHERE workspace_id = ?"
+                + " AND processed_at IS NULL AND dead_letter = " + falseLiteral
+                + " AND (next_attempt_at IS NULL OR next_attempt_at <= ?)"
+                + " AND (lease_until IS NULL OR lease_until <= ?)"
+                + " ORDER BY created_at ASC, event_id ASC"
+                + dialect.limitClause(batchSize)
+                + dialect.selectForUpdateSkipLockedClause()
+        )) {
+            statement.setString(1, workspaceId);
+            MySqlTemporalCodec.setInstant(statement, 2, now);
+            MySqlTemporalCodec.setInstant(statement, 3, now);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    selected.add(read(resultSet));
+                }
+            }
+        }
+        return selected;
+    }
+
+    private List<ProjectionEvent> selectClaimCandidatesThenLock(
+        Connection connection,
+        String workspaceId,
+        int batchSize,
+        Instant now
+    ) throws SQLException {
+        List<String> candidateIds = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(
+            "SELECT event_id FROM " + table
+                + " WHERE workspace_id = ?"
+                + " AND processed_at IS NULL AND dead_letter = " + falseLiteral
+                + " AND (next_attempt_at IS NULL OR next_attempt_at <= ?)"
+                + " AND (lease_until IS NULL OR lease_until <= ?)"
+                + " ORDER BY created_at ASC, event_id ASC"
+                + dialect.limitClause(batchSize)
+        )) {
+            statement.setString(1, workspaceId);
+            MySqlTemporalCodec.setInstant(statement, 2, now);
+            MySqlTemporalCodec.setInstant(statement, 3, now);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    candidateIds.add(resultSet.getString(1));
+                }
+            }
+        }
+        if (candidateIds.isEmpty()) {
+            return List.of();
+        }
+        String placeholders = String.join(", ", java.util.Collections.nCopies(candidateIds.size(), "?"));
+        Map<String, ProjectionEvent> lockedById = new HashMap<>();
+        try (PreparedStatement statement = connection.prepareStatement(
+            "SELECT " + COLUMNS + " FROM " + table
+                + " WHERE workspace_id = ? AND event_id IN (" + placeholders + ")"
+                + " AND processed_at IS NULL AND dead_letter = " + falseLiteral
+                + " AND (next_attempt_at IS NULL OR next_attempt_at <= ?)"
+                + " AND (lease_until IS NULL OR lease_until <= ?)"
+                + dialect.selectForUpdateSkipLockedClause()
+        )) {
+            statement.setString(1, workspaceId);
+            int index = 2;
+            for (String candidateId : candidateIds) {
+                statement.setString(index++, candidateId);
+            }
+            MySqlTemporalCodec.setInstant(statement, index++, now);
+            MySqlTemporalCodec.setInstant(statement, index, now);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    ProjectionEvent event = read(resultSet);
+                    lockedById.put(event.eventId(), event);
+                }
+            }
+        }
+        List<ProjectionEvent> selected = new ArrayList<>(lockedById.size());
+        for (String candidateId : candidateIds) {
+            ProjectionEvent event = lockedById.get(candidateId);
+            if (event != null) {
+                selected.add(event);
+            }
+        }
+        return selected;
+    }
+
     @Override
     public boolean isLeaseValid(
         String workspaceId,
@@ -218,7 +299,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
             try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT 1 FROM " + table
                     + " WHERE workspace_id = ? AND event_id = ?"
-                    + " AND processed_at IS NULL AND dead_letter = FALSE"
+                    + " AND processed_at IS NULL AND dead_letter = " + falseLiteral
                     + " AND lease_owner = ? AND lease_generation = ? AND lease_until > ?"
             )) {
                 statement.setString(1, workspaceId);
@@ -246,7 +327,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
             try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT 1 FROM " + table
                     + " WHERE workspace_id = ? AND event_id = ?"
-                    + " AND processed_at IS NULL AND dead_letter = FALSE"
+                    + " AND processed_at IS NULL AND dead_letter = " + falseLiteral
                     + " AND lease_owner = ? AND lease_generation = ? AND lease_until > ?"
                     + " FOR UPDATE"
             )) {
@@ -291,12 +372,12 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
                     if (!resultSet.next()) {
                         return false;
                     }
-                    wasUncertain = resultSet.getBoolean(1);
+                    wasUncertain = dialect.readBoolean(resultSet, 1);
                 }
             }
             try (PreparedStatement statement = connection.prepareStatement(
                 "UPDATE " + table
-                    + " SET processed_at = ?, projection_uncertain = FALSE,"
+                    + " SET processed_at = ?, projection_uncertain = " + falseLiteral + ","
                     + " lease_owner = NULL, lease_until = NULL"
                     + " WHERE workspace_id = ? AND event_id = ?"
                     + " AND lease_owner = ? AND lease_generation = ?"
@@ -335,7 +416,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
             try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT attempts FROM " + table
                     + " WHERE workspace_id = ? AND event_id = ?"
-                    + " AND processed_at IS NULL AND dead_letter = FALSE"
+                    + " AND processed_at IS NULL AND dead_letter = " + falseLiteral
                     + " AND lease_owner = ? AND lease_generation = ?"
                     + " AND lease_until > ?"
                     + " FOR UPDATE"
@@ -367,8 +448,8 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
             )) {
                 statement.setInt(1, newAttempts);
                 MySqlTemporalCodec.setInstant(statement, 2, retryAt);
-                statement.setString(3, error);
-                statement.setBoolean(4, deadLetter);
+                dialect.bindString(statement, 3, error);
+                dialect.bindBoolean(statement, 4, deadLetter);
                 statement.setString(5, workspaceId);
                 statement.setString(6, eventId);
                 statement.setString(7, leaseOwner);
@@ -409,7 +490,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
         return connectionAccess.withConnection(connection -> inTransaction(connection, () -> {
             int updated;
             try (PreparedStatement statement = connection.prepareStatement(
-                "UPDATE " + table + " SET projection_uncertain = TRUE"
+                "UPDATE " + table + " SET projection_uncertain = " + trueLiteral
                     + " WHERE workspace_id = ? AND event_id = ?"
             )) {
                 statement.setString(1, workspaceId);
@@ -429,7 +510,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
         return connectionAccess.withConnection(connection -> {
             try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT DISTINCT edge_id FROM " + table
-                    + " WHERE workspace_id = ? AND projection_uncertain = TRUE"
+                    + " WHERE workspace_id = ? AND projection_uncertain = " + trueLiteral
             )) {
                 statement.setString(1, workspaceId);
                 try (ResultSet resultSet = statement.executeQuery()) {
@@ -450,8 +531,8 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
         return connectionAccess.withConnection(connection -> inTransaction(connection, () -> {
             int updated;
             try (PreparedStatement statement = connection.prepareStatement(
-                "UPDATE " + table + " SET projection_uncertain = FALSE"
-                    + " WHERE workspace_id = ? AND edge_id = ? AND projection_uncertain = TRUE"
+                "UPDATE " + table + " SET projection_uncertain = " + falseLiteral
+                    + " WHERE workspace_id = ? AND edge_id = ? AND projection_uncertain = " + trueLiteral
             )) {
                 statement.setString(1, workspaceId);
                 statement.setString(2, edgeId);
@@ -485,7 +566,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
         return connectionAccess.withConnection(connection -> {
             try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT COUNT(*) FROM " + table
-                    + " WHERE workspace_id = ? AND processed_at IS NULL AND dead_letter = FALSE"
+                    + " WHERE workspace_id = ? AND processed_at IS NULL AND dead_letter = " + falseLiteral
             )) {
                 statement.setString(1, workspaceId);
                 try (ResultSet resultSet = statement.executeQuery()) {
@@ -519,7 +600,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
         }
     }
 
-    private static ProjectionEvent read(ResultSet resultSet) throws SQLException {
+    private ProjectionEvent read(ResultSet resultSet) throws SQLException {
         return new ProjectionEvent(
             resultSet.getString("workspace_id"),
             resultSet.getString("event_id"),
@@ -535,7 +616,7 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
             resultSet.getLong("lease_generation"),
             resultSet.getLong("projection_version"),
             MySqlTemporalCodec.instant(resultSet, "next_attempt_at"),
-            resultSet.getBoolean("tombstone")
+            dialect.readBoolean(resultSet, "tombstone")
         );
     }
 
@@ -552,13 +633,15 @@ public final class MySqlRelationProjectionOutbox implements RelationProjectionOu
     }
 
     private void bumpQuarantineRevision(Connection connection, String workspaceId) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
-            "INSERT INTO " + revisionTable + " (workspace_id, revision) VALUES (?, 1) "
-                + "ON DUPLICATE KEY UPDATE revision = revision + 1"
-        )) {
-            statement.setString(1, workspaceId);
-            statement.executeUpdate();
-        }
+        JdbcStatements.incrementOrInsert(
+            connection,
+            revisionTable,
+            List.of("workspace_id"),
+            List.of("revision"),
+            java.util.Map.of("workspace_id", workspaceId),
+            java.util.Map.of("revision", 1L),
+            dialect
+        );
     }
 
     private static void setLong(PreparedStatement statement, int index, long value) throws SQLException {
